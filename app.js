@@ -311,6 +311,221 @@
     try { navigator.clipboard.writeText(txt).then(() => { el.textContent = okTxt; }, fail); } catch (e) { fail(); }
   }
 
+  /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
+  /* samma som ?v= i index.html; höjs vid varje publicering */
+  const APP_VERSION = '20261205b';
+  const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
+  const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
+  const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
+  let pdfLibP = null;
+  /* pdf-lib laddas först när Adam trycker på en PDF-knapp som måste skapas */
+  function loadPdfLib() {
+    if (window.PDFLib) return Promise.resolve(window.PDFLib);
+    if (pdfLibP) return pdfLibP;
+    pdfLibP = new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = PDFLIB_URL; s.integrity = PDFLIB_SRI; s.crossOrigin = 'anonymous'; s.async = true;
+      s.onload = () => (window.PDFLib ? res(window.PDFLib) : rej(new Error('PDF-verktyget saknas')));
+      s.onerror = () => { pdfLibP = null; s.remove(); rej(new Error('Kunde inte ladda PDF-verktyget')); };
+      document.head.appendChild(s);
+    });
+    return pdfLibP;
+  }
+  const pkgKey = (j, k) => j._id + '|' + k + '|' + (j.updatedAt || '') + '|' + String(j.letterDraft || '').length;
+  const pkgShown = (j) => !!j && !j.submittedAt && (j.status === 'awaiting_approval' || j.status === 'approved');
+  /* applyAnswers kan vara [{q,a}], [{question,answer}], [[q,a]] eller {fråga: svar} */
+  function pkgAnswers(x) {
+    const str = (v) => (v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+    let out = [];
+    if (Array.isArray(x)) out = x.map((it) => (Array.isArray(it) ? { q: it[0], a: it[1] } : it && typeof it === 'object' ? { q: it.q != null ? it.q : it.question != null ? it.question : it.label, a: it.a != null ? it.a : it.answer != null ? it.answer : it.value } : { q: '', a: it }));
+    else if (x && typeof x === 'object') out = Object.keys(x).map((k) => ({ q: k, a: x[k] }));
+    return out.map((o) => ({ q: str(o.q).trim(), a: str(o.a).trim() })).filter((o) => o.q || o.a);
+  }
+  const pkgAllText = (list) => list.map((o) => (o.q ? o.q + '\n' : '') + o.a).join('\n\n');
+  const asciiName = (s) => String(s || '').replace(/[åä]/g, 'a').replace(/[ÅÄ]/g, 'A').replace(/ö/g, 'o').replace(/Ö/g, 'O').replace(/é/g, 'e').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
+  const letterFileName = (j) => 'Adam_Amiri_Personligt_brev' + (asciiName(j.employer) ? '_' + asciiName(j.employer) : '') + '.pdf';
+  async function sha256hex(buf) {
+    if (!(window.crypto && crypto.subtle)) return '';
+    const h = await crypto.subtle.digest('SHA-256', buf);
+    return Array.prototype.map.call(new Uint8Array(h), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  function b64bytes(b64) { const bin = atob(String(b64).replace(/\s+/g, '')); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
+  /* sparad PDF i files/*; används bara om den är komplett (sha256 stämmer) */
+  async function storedPdf(path) {
+    let d = null;
+    try { d = await Store.get(path); } catch (e) { return null; }
+    if (!d || d.partial || typeof d.b64 !== 'string' || !d.b64) return null;
+    try {
+      const bytes = b64bytes(d.b64);
+      if (d.sha256) { const h = await sha256hex(bytes); if (h && h !== d.sha256) return null; }
+      return { bytes, doc: d };
+    } catch (e) { return null; }
+  }
+  /* WinAnsi-tecken som standardtypsnitten klarar; allt annat ersätts */
+  const WINANSI_EXTRA = '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ';
+  function pdfSafe(s) {
+    return String(s == null ? '' : s).replace(/\r\n?/g, '\n').replace(/[‐‑‒−]/g, '-').replace(/[   ]/g, ' ').replace(/[​‌‍﻿]/g, '')
+      .split('').map((ch) => { const c = ch.charCodeAt(0); return ch === '\n' || (c >= 32 && c <= 126) || (c >= 160 && c <= 255) || WINANSI_EXTRA.indexOf(ch) >= 0 ? ch : '?'; }).join('');
+  }
+  function wrapLine(text, font, size, maxW) {
+    const words = text.split(/ +/), lines = [];
+    let cur = '';
+    words.forEach((w) => {
+      const t = cur ? cur + ' ' + w : w;
+      if (font.widthOfTextAtSize(t, size) <= maxW || !cur) cur = t; else { lines.push(cur); cur = w; }
+      while (font.widthOfTextAtSize(cur, size) > maxW && cur.length > 1) { // ovanligt långt ord
+        let k = cur.length - 1; while (k > 1 && font.widthOfTextAtSize(cur.slice(0, k), size) > maxW) k--;
+        lines.push(cur.slice(0, k)); cur = cur.slice(k);
+      }
+    });
+    lines.push(cur);
+    return lines;
+  }
+  /* enkel A4-skrivare: block med typsnitt/storlek, radbrytning och nya sidor vid behov */
+  async function pdfFromBlocks(title, blocks) {
+    const L = await loadPdfLib();
+    const doc = await L.PDFDocument.create();
+    doc.setTitle(pdfSafe(title)); doc.setAuthor('Adam Amiri'); doc.setCreator('Adam HQ'); doc.setProducer('Adam HQ');
+    const F = { r: await doc.embedFont(L.StandardFonts.TimesRoman), b: await doc.embedFont(L.StandardFonts.TimesRomanBold), i: await doc.embedFont(L.StandardFonts.TimesRomanItalic) };
+    const W = 595.28, H = 841.89, M = 64, maxW = W - 2 * M, ink = L.rgb(0.1, 0.1, 0.1), soft = L.rgb(0.35, 0.35, 0.35);
+    let page = doc.addPage([W, H]), y = H - M;
+    blocks.forEach((bl) => {
+      const font = F[bl.f || 'r'], size = bl.s || 11, lh = bl.lh || size * 1.38;
+      y -= bl.before || 0;
+      String(pdfSafe(bl.t)).split('\n').forEach((para) => {
+        const lines = para.trim() ? wrapLine(para, font, size, maxW - (bl.indent || 0)) : [''];
+        lines.forEach((ln, li) => {
+          if (y - lh < M) { page = doc.addPage([W, H]); y = H - M; }
+          y -= lh;
+          const pre = bl.bullet && li === 0 ? '• ' : '';
+          if (ln || pre) page.drawText(pre + ln, { x: M + (bl.indent || 0) - (pre ? font.widthOfTextAtSize(pre, size) : 0), y, size, font, color: bl.soft ? soft : ink });
+        });
+      });
+      if (bl.rule) { y -= 6; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 0.6, color: soft }); y -= 4; }
+    });
+    return await doc.save();
+  }
+  const SV_MON = ['januari', 'februari', 'mars', 'april', 'maj', 'juni', 'juli', 'augusti', 'september', 'oktober', 'november', 'december'];
+  const svDate = (d) => d.getDate() + ' ' + SV_MON[d.getMonth()] + ' ' + d.getFullYear();
+  function letterBlocks(j) {
+    const c = cvById((cvForJob(j) || {}).id) || cvById('sv_master') || CVS.list[0] || {};
+    const contact = (Array.isArray(c.contact) ? c.contact : []).join('  ·  ');
+    const blocks = [{ t: c.name || 'Adam Amiri', f: 'b', s: 17, lh: 22 }];
+    if (contact) blocks.push({ t: contact, s: 9.5, soft: true, lh: 13 });
+    blocks.push({ t: '', rule: true, lh: 4 });
+    blocks.push({ t: 'Norrköping ' + svDate(new Date()), s: 11, before: 10 });
+    blocks.push({ t: String(j.letterDraft || '').trim(), s: 11.5, lh: 16, before: 14 });
+    return blocks;
+  }
+  function cvBlocks(c) {
+    const arr = (x) => (Array.isArray(x) ? x : []);
+    const b = [{ t: c.name || 'Adam Amiri', f: 'b', s: 18, lh: 23 }];
+    if (arr(c.contact).length) b.push({ t: arr(c.contact).join('  ·  '), s: 9.5, soft: true, lh: 13 });
+    arr(c.sections).forEach((s) => {
+      if (!s) return;
+      b.push({ t: String(s.heading || '').toUpperCase(), f: 'b', s: 10.5, before: 10, rule: true, lh: 14 });
+      if (s.text) b.push({ t: s.text, s: 10, lh: 13.5, before: 2 });
+      arr(s.entries).forEach((e) => {
+        if (!e) return;
+        b.push({ t: (e.title || '') + (e.org ? ', ' + e.org : '') + (e.dates ? '   ' + e.dates : ''), f: 'b', s: 10, lh: 13.5, before: 4 });
+        if (e.note) b.push({ t: e.note, f: 'i', s: 9.5, lh: 12.5 });
+        arr(e.text).forEach((t) => b.push({ t, s: 10, lh: 13.5 }));
+        arr(e.bullets).forEach((t) => b.push({ t, s: 10, lh: 13.5, bullet: true, indent: 10 }));
+      });
+      arr(s.lines).forEach((l) => { if (Array.isArray(l)) b.push({ t: l[0] + ': ' + l[1], s: 10, lh: 13.5 }); });
+      if (s.footer) b.push({ t: s.footer, f: 'i', s: 9.5, lh: 12.5, before: 2 });
+    });
+    return b;
+  }
+  const toFile = (bytes, name) => new File([bytes], name, { type: 'application/pdf' });
+  /* bygger (eller hämtar) PDF:en; resultatet cachas så att ett andra tryck kan dela direkt */
+  async function pkgFile(j, kind) {
+    const key = pkgKey(j, kind);
+    if (PKG.files[key]) return PKG.files[key];
+    let f = null;
+    if (kind === 'cv') {
+      const m = cvForJob(j), id = m && m.id;
+      const st = id ? await storedPdf('files/cv/' + id) : null;
+      if (st) f = toFile(st.bytes, 'Adam_Amiri_CV.pdf');
+      else {
+        const c = id ? cvById(id) : null;
+        if (!c) throw new Error('Det finns inget CV kopplat till jobbet');
+        f = toFile(await pdfFromBlocks('CV – ' + (c.name || 'Adam Amiri'), cvBlocks(c)), 'Adam_Amiri_CV.pdf');
+      }
+    } else {
+      const st = await storedPdf('files/letter/' + j._id);
+      let ok = false;
+      if (st) { const want = st.doc.letterSha; ok = !j.letterDraft || (want && want === await sha256hex(new TextEncoder().encode(String(j.letterDraft)))); }
+      if (st && ok) f = toFile(st.bytes, letterFileName(j));
+      else {
+        if (!String(j.letterDraft || '').trim()) throw new Error('Det finns inget brev till jobbet');
+        f = toFile(await pdfFromBlocks('Personligt brev – ' + (j.employer || ''), letterBlocks(j)), letterFileName(j));
+      }
+    }
+    PKG.files[key] = f;
+    return f;
+  }
+  function saveFile(f) {
+    const url = URL.createObjectURL(f), a = document.createElement('a');
+    a.href = url; a.download = f.name; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  /* iPhone: dela-arket (spara i Filer, bifoga i formulär); annars vanlig nedladdning */
+  async function deliverFile(f, el, label) {
+    let canShare = false;
+    try { canShare = !!(navigator.share && navigator.canShare && navigator.canShare({ files: [f] })); } catch (e) { canShare = false; }
+    if (canShare) {
+      try { await navigator.share({ files: [f], title: f.name }); el.textContent = label; return; } catch (e) {
+        if (e && e.name === 'AbortError') { el.textContent = label; return; }
+        if (e && e.name === 'NotAllowedError') { el.textContent = 'Klar – tryck igen för att dela'; return; }
+      }
+    }
+    saveFile(f); el.textContent = 'Sparad: ' + f.name;
+  }
+  async function pkgAction(kind, el) {
+    const j = sheetState && sheetState.type === 'job' ? jobById(sheetState.id) : null;
+    if (!j) return;
+    if (kind === 'lettertext') { copyText(String(j.letterDraft || ''), el, 'Brevtexten är kopierad'); return; }
+    if (kind === 'all') { copyText(pkgAllText(pkgAnswers(j.applyAnswers)), el, 'Alla svar är kopierade'); return; }
+    if (kind === 'cv' || kind === 'letter') {
+      const key = pkgKey(j, kind), label = kind === 'cv' ? 'CV (PDF)' : 'Brev (PDF)';
+      if (PKG.files[key]) { deliverFile(PKG.files[key], el, label); return; }
+      if (PKG.busy[key]) return;
+      PKG.busy[key] = true; el.textContent = 'Förbereder PDF…'; el.disabled = true;
+      try { const f = await pkgFile(j, kind); el.disabled = false; await deliverFile(f, el, label); } catch (e) { el.disabled = false; el.textContent = (e && e.message) || 'Kunde inte skapa PDF'; } finally { PKG.busy[key] = false; }
+    }
+  }
+  /* sparade PDF:er hämtas i förväg (utan pdf-lib) så att första trycket kan öppna dela-arket direkt */
+  function pkgPrefetch(j) {
+    ['cv', 'letter'].forEach((k) => {
+      const key = pkgKey(j, k);
+      if (PKG.files[key] || PKG.busy[key]) return;
+      const path = k === 'cv' ? ((cvForJob(j) || {}).id ? 'files/cv/' + cvForJob(j).id : '') : 'files/letter/' + j._id;
+      if (!path) return;
+      PKG.busy[key] = true;
+      storedPdf(path).then((st) => { if (st) return pkgFile(j, k); }).catch(() => {}).then(() => { PKG.busy[key] = false; });
+    });
+  }
+  function pkgHtml(j) {
+    const apply = safeUrl(j.applyUrl), ad = safeUrl(j.url), qa = pkgAnswers(j.applyAnswers), hasLetter = !!String(j.letterDraft || '').trim();
+    const cvm = cvForJob(j);
+    let h = '<section class="pkg" aria-label="Ansökningspaket"><div class="pkg-head"><b>Ansökningspaket</b><small>Öppna ansökan, bifoga filerna och klistra in svaren.</small></div>';
+    h += '<ol class="pkg-steps">';
+    h += '<li><span class="pkg-n">1</span><div class="pkg-b">' + (apply || ad ? '<a class="btn" href="' + esc(apply || ad) + '" target="_blank" rel="noopener noreferrer">' + (apply ? 'Öppna ansökan' : 'Öppna annonsen och ansök där') + ' ' + svg('ext') + '</a>' : '<small class="muted">Ingen länk till ansökan sparad.</small>') + '</div></li>';
+    h += '<li><span class="pkg-n">2</span><div class="pkg-b"><div class="pkg-row">' +
+      (cvm ? '<button class="btn ghost" type="button" data-pkg="cv">CV (PDF)</button>' : '<small class="muted">Inget CV kopplat.</small>') +
+      (hasLetter ? '<button class="btn ghost" type="button" data-pkg="letter">Brev (PDF)</button>' : '') + '</div>' +
+      (hasLetter ? '<button class="btn ghost small" type="button" data-pkg="lettertext">Kopiera brevtext</button>' : '') + '</div></li>';
+    if (qa.length) {
+      h += '<li><span class="pkg-n">3</span><div class="pkg-b"><div class="pkg-qa">' + qa.map((o, i) => '<div class="qa"><div class="qa-t">' + (o.q ? '<small>' + esc(o.q) + '</small>' : '') + '<p>' + esc(o.a) + '</p></div><button class="btn ghost" type="button" data-pkgcopy="' + i + '" aria-label="Kopiera svaret' + (o.q ? ': ' + esc(o.q) : '') + '">Kopiera</button></div>').join('') + '</div>' +
+        '<button class="btn ghost small" type="button" data-pkg="all">Kopiera alla svar</button></div></li>';
+    }
+    h += '</ol>';
+    if (j.applyNotes) h += '<p class="pkg-notes">' + linkify(j.applyNotes) + '</p>';
+    h += '<div class="pkg-done"><button class="btn" type="button" data-cact="submit">Jag har skickat in</button><small>Tryck när ansökan faktiskt är skickad. Kräver två tryck.</small></div>';
+    return h + '</section>';
+  }
+
   function applyCareerDoc(path, data, bulk) {
     const put = (arr, id) => {
       const i = arr.findIndex((x) => x._id === id);
@@ -1107,16 +1322,18 @@
     // godkänn erbjuds bara när ansökan väntar på godkännande, och kräver två tryck
     const canApprove = st === 'awaiting_approval' && !j.approvedAt && !j.submittedAt && j.priority !== 'not_eligible';
     if (canApprove) act += '<button class="btn" type="button" data-cact="approve">Godkänn ansökan</button>';
-    if (!j.submittedAt) act += '<button class="btn ghost" type="button" data-cact="submit">Markera som inskickad</button>';
+    const showPkg = pkgShown(j);
+    if (!j.submittedAt && !showPkg) act += '<button class="btn ghost" type="button" data-cact="submit">Markera som inskickad</button>';
     if (act || j.approvedAt || j.submittedAt) {
       let lead;
       const dd = (x) => esc(C.dshort(x).replace(/\.$/, ''));
       if (j.submittedAt) lead = 'Inskickad ' + dd(j.submittedAt) + '.';
-      else if (j.approvedAt) lead = 'Godkänd av dig ' + dd(j.approvedAt) + '. Skicka ansökan själv och markera den sedan som inskickad.';
+      else if (j.approvedAt) lead = 'Godkänd av dig ' + dd(j.approvedAt) + '. Skicka ansökan själv med paketet nedan och markera den sedan som inskickad.';
       else if (st === 'awaiting_approval') lead = 'Läs brevet och CV-versionen nedan. Inget skickas utan ditt godkännande.';
       else lead = 'Godkänn betyder att ansökan får förberedas och skickas. Inskickad markerar du först när den faktiskt är skickad.';
       h += '<div class="approve' + (st === 'awaiting_approval' ? ' wait' : '') + '"><p>' + lead + '</p>' + (act ? '<div class="btns">' + act + '</div>' : '') + '</div>';
     }
+    if (showPkg) { h += pkgHtml(j); pkgPrefetch(j); }
     h += '<div class="kv">' + info.filter((x) => x[1]).map((x) => '<div><small>' + esc(x[0]) + '</small><b>' + esc(x[1]) + '</b></div>').join('') + '</div>';
     const btns = [];
     if (u) btns.push('<a class="btn ghost" href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">Öppna annonsen ' + svg('ext') + '</a>');
@@ -1129,10 +1346,11 @@
     const cvm = cvForJob(j);
     if (cvm || j.cvVersion) {
       const cdoc = cvm ? cvById(cvm.id) : null;
-      h += '<div class="cvbox"><div class="main"><small>CV för ansökan</small><b>' + esc(cdoc ? cvLabel(cdoc, cvm.id) : (j.cvVersion || (cvm && cvm.id) || '')) + '</b>' +
+      const cmain = '<span class="main"><small>CV för ansökan</small><b>' + esc(cdoc ? cvLabel(cdoc, cvm.id) : (j.cvVersion || (cvm && cvm.id) || '')) + '</b>' +
         (cvm && cvm.guessed ? '<small>Vald utifrån CV-versionen "' + esc(j.cvVersion) + '"</small>' : '') +
-        (!cdoc ? '<small>' + (cvm ? 'CV-dokumentet finns inte i appen än.' : 'Ingen matchande CV-version i appen.') + '</small>' : '') + '</div>' +
-        (cdoc ? '<button class="btn ghost" type="button" data-cv="' + esc(cvm.id) + '">Visa CV</button>' : '') + '</div>';
+        (!cdoc ? '<small>' + (cvm ? 'CV-dokumentet finns inte i appen än.' : 'Ingen matchande CV-version i appen.') + '</small>' : '') + '</span>';
+      // hela rutan är tryckbar när CV:t finns, med en tydlig knapp och pil
+      h += cdoc ? '<button class="cvbox tap" type="button" data-cv="' + esc(cvm.id) + '">' + cmain + '<span class="btn small cvbtn" data-cv="' + esc(cvm.id) + '">Visa CV</span>' + svg('chev', 'chev') + '</button>' : '<div class="cvbox">' + cmain + '</div>';
     }
     if (j.letterDraft) h += '<details class="letter"' + (st === 'awaiting_approval' ? ' open' : '') + '><summary>Utkast till personligt brev</summary><div class="letter-text">' + esc(j.letterDraft) + '</div><div class="btns"><button class="btn ghost" type="button" data-cact="copyletter">Kopiera brevet</button></div><div class="small muted">Läs igenom och ändra innan du skickar.</div></details>';
     if (typeof sc.total === 'number') {
@@ -1282,7 +1500,7 @@
     h += '<div class="sec-title">Utseende</div><div class="seg" style="--n:3">' + [['auto', 'Auto'], ['light', 'Ljust'], ['dark', 'Mörkt']].map((x) => '<button data-theme-set="' + x[0] + '" aria-selected="' + (theme === x[0]) + '">' + x[1] + '</button>').join('') + '</div>';
     if (Store.mock) h += '<div class="sec-title">Testläge</div><div class="linklist"><button class="row" data-act="resetMock"><span class="main"><b>Återställ testdata</b><small>Läser in seed/docs.json igen</small></span></button></div>';
     h += '<div class="linklist mt"><button class="row danger-row" data-act="signOut"><span class="main"><b>Logga ut</b></span></button></div>';
-    h += '<div class="small muted center mt">Adam HQ · ' + (Store.mock ? 'testläge' : 'Supabase') + '</div>';
+    h += '<div class="small muted center mt">Adam HQ · ' + (Store.mock ? 'testläge' : 'Supabase') + ' · version ' + esc(APP_VERSION) + '</div>';
     showSheet(h, 'Inställningar');
   }
   function openKeMenu() {
@@ -1310,7 +1528,7 @@
   /* ---------- klick ---------- */
   document.addEventListener('click', (e) => {
     if (!appVisible) return;
-    const el = e.target.closest('[data-tab],[data-go],[data-seg],[data-sub],[data-act],[data-add],[data-edit],[data-done],[data-day],[data-week],[data-rec],[data-month],[data-book],[data-page],[data-cprio],[data-job],[data-cact],[data-emp],[data-cv],[data-cvcopy],[data-type],[data-close],[data-del],[data-tt],[data-theme-set],#overlay');
+    const el = e.target.closest('[data-tab],[data-go],[data-seg],[data-sub],[data-act],[data-add],[data-edit],[data-done],[data-day],[data-week],[data-rec],[data-month],[data-book],[data-page],[data-cprio],[data-job],[data-cact],[data-emp],[data-cv],[data-cvcopy],[data-pkg],[data-pkgcopy],[data-type],[data-close],[data-del],[data-tt],[data-theme-set],#overlay');
     if (!el) return;
     const d = el.dataset;
     if (el.id === 'overlay') { if (e.target === el) closeSheet(); return; }
@@ -1353,6 +1571,8 @@
     if (d.cv) { openCv(d.cv, sheetState && sheetState.type === 'job' ? sheetState.id : null); return; }
     if (d.cvcopy) { const c = cvById(d.cvcopy); if (c) copyText(cvPlainText(c), el, 'CV-texten är kopierad'); return; }
     if (d.cact) { careerAction(d.cact, el); return; }
+    if (d.pkg) { pkgAction(d.pkg, el); return; }
+    if (d.pkgcopy !== undefined) { const j = sheetState && sheetState.type === 'job' ? jobById(sheetState.id) : null; const o = j && pkgAnswers(j.applyAnswers)[+d.pkgcopy]; if (o) copyText(o.a, el, 'Kopierat'); return; }
     if (d.cprio !== undefined) { ui.cprio = d.cprio; render(); return; }
     if (d.tt) { ui.ttSort = d.tt; saveUi(); render(); return; }
     if (d.type) { openSheet(d.type, undefined, sheetState && sheetState.preset); return; }

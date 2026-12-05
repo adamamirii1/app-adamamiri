@@ -446,3 +446,33 @@ details[open] > summary::after { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+
+/* ansökningspaket */
+.pkg { border: 1px solid color-mix(in srgb, var(--gold) 45%, var(--line)); border-radius: 16px; padding: 14px; margin: 4px 0 12px; background: var(--surface); }
+.pkg-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 10px; }
+.pkg-head b { font-size: 16px; font-weight: 650; }
+.pkg-head small { color: var(--muted); font-size: 13px; }
+.pkg-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.pkg-steps > li { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
+.pkg-n { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12.5px; font-weight: 700; background: var(--gold-soft); color: var(--ink); margin-top: 10px; }
+.pkg-b { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.pkg-b > .btn:not(.small) { width: 100%; }
+.pkg-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+.pkg-row .btn { width: 100%; padding: 0 10px; }
+.pkg-qa { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.pkg-qa .qa { display: flex; gap: 10px; align-items: center; background: var(--surface2); border-radius: 12px; padding: 8px 8px 8px 12px; min-width: 0; }
+.pkg-qa .qa-t { flex: 1; min-width: 0; }
+.pkg-qa .qa-t small { display: block; color: var(--muted); font-size: 12px; line-height: 1.3; overflow-wrap: anywhere; }
+.pkg-qa .qa-t p { margin: 1px 0 0; font-size: 14.5px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.pkg-qa .btn { flex: none; min-height: 36px; padding: 0 12px; font-size: 13px; background: var(--surface); }
+.pkg-notes { margin: 12px 0 0; font-size: 13.5px; color: var(--ink2); background: var(--surface2); border-radius: 12px; padding: 10px 12px; overflow-wrap: anywhere; }
+.pkg-notes a { color: inherit; }
+.pkg-done { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.pkg-done .btn { width: 100%; }
+.pkg-done small { color: var(--muted); font-size: 12.5px; text-align: center; }
+
+/* CV-rutan i jobbarket: hela rutan är en knapp */
+button.cvbox.tap { width: 100%; text-align: left; color: var(--ink); border: 1px solid var(--line); font: inherit; cursor: pointer; }
+button.cvbox.tap:active { transform: scale(.99); }
+.cvbox .cvbtn { flex: none; }
+.cvbox .chev { margin-left: -4px; }
