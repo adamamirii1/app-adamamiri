@@ -1,0 +1,297 @@
+/* Adam HQ – kärnlogik (ren beräkning, ingen DOM).
+   Allt här är flyttat från gamla livsappen.html utan ändrad logik,
+   så att samma data ger samma resultat (sömn, lön, fördelning, karriär). */
+(function () {
+  'use strict';
+  const C = {};
+  let S = null;
+  C.setState = (s) => { S = s; };
+  C.getState = () => S;
+
+  /* ---------- små hjälpare ---------- */
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const uid = () => Math.random().toString(36).slice(2, 9);
+  const pad = (n) => String(n).padStart(2, '0');
+  const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  const parse = (s) => { const p = s.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); };
+  const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+  const monday = (d) => { const x = new Date(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); x.setHours(0, 0, 0, 0); return x; };
+  const kr = (n) => Math.round(n).toLocaleString('sv-SE') + ' kr';
+  const fmtH = (h) => (Math.round(h * 10) / 10).toLocaleString('sv-SE') + ' h';
+  const WD = ['mån', 'tis', 'ons', 'tors', 'fre', 'lör', 'sön'];
+  const safeUrl = (u) => (typeof u === 'string' && /^https:\/\//i.test(u) ? u : '');
+  const isYmd = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}/.test(s);
+  Object.assign(C, { esc, uid, pad, ymd, parse, addDays, monday, kr, fmtH, WD, safeUrl, isYmd });
+
+  /* ---------- konstanter ---------- */
+  C.CATS = { jysk: 'Jysk', medley: 'Medley', train: 'Träning', rec: 'Spela in', meet: 'Möte', other: 'Annat' };
+  C.CAT_OPTS = Object.keys(C.CATS).map((k) => [k, C.CATS[k]]);
+  C.GROUPS = ['Boende', 'Abonnemang', 'Transport', 'Mat', 'Försäkring', 'Skuld', 'Övrigt'];
+  C.PRIO = [['1', 'Hög'], ['2', 'Medel'], ['3', 'Låg']];
+  C.AL = { musik: 'Musik', ekonomi: 'Ekonomi', halsa: 'Hälsa', utveckling: 'Utveckling' };
+  C.AREAS = [['', 'Allmänt'], ['musik', 'Musik'], ['ekonomi', 'Ekonomi'], ['halsa', 'Hälsa'], ['utveckling', 'Utveckling']];
+  C.BSTATUS = { reading: 'Läser', want: 'Vill läsa', done: 'Klar' };
+
+  /* ---------- state: samma form som gamla appen ---------- */
+  C.normalize = function (s) {
+    s = s && typeof s === 'object' ? s : {};
+    ['events', 'tasks', 'income', 'fixed', 'wishes', 'goals', 'ach', 'mplans', 'mig', 'books', 'bnotes', 'workouts', 'lifts', 'payins'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+    s.buffer = s.buffer || { target: 0, saved: 0, monthly: 0 };
+    s.rec = s.rec || { target: 3, log: [] };
+    s.sleep = s.sleep || { wake: '07:00', hours: 8, prep: 60, range: 60 };
+    s.pay = Object.assign({ jRate: 165, jOb: 100, mRate: 150, tax: 33, vac: 0, brkPaid: false }, s.pay || {});
+    s.split = Object.assign({ b1: 50, l1: 30, i1: 20, b2: 20, l2: 30, i2: 50 }, s.split || {});
+    if (typeof s.buffer.invested !== 'number') s.buffer.invested = 0;
+    if (!Array.isArray(s.rec.log)) s.rec.log = [];
+    if (s.v == null) s.v = 1;
+    return s;
+  };
+
+  /* ---------- händelser ---------- */
+  C.occurs = function (ev, d) {
+    const ds = ymd(d);
+    if (ev.date === ds) return true;
+    return !!ev.weekly && ds > ev.date && parse(ev.date).getDay() === d.getDay();
+  };
+  C.eventsOn = function (d) {
+    return S.events.filter((e) => C.occurs(e, d)).sort((a, b) => ((a.start || '') < (b.start || '') ? -1 : (a.start || '') > (b.start || '') ? 1 : 0));
+  };
+  C.hours = function (e) {
+    if (!e.start || !e.end) return 0;
+    const a = e.start.split(':'), b = e.end.split(':');
+    return Math.max(0, (b[0] * 60 + +b[1] - a[0] * 60 - +a[1]) / 60 - (+e.brk || 0) / 60);
+  };
+  C.dueInfo = function (t) {
+    if (!t.due) return { txt: t.time ? t.time : '', cls: '' };
+    const today = ymd(new Date()), tom = ymd(addDays(new Date(), 1));
+    const tm = t.time ? ' ' + t.time : '';
+    if (t.due < today) return { txt: 'Försenad', cls: 'late' };
+    if (t.due === today) return { txt: 'Idag' + tm, cls: 'mid' };
+    if (t.due === tom) return { txt: 'Imorgon' + tm, cls: '' };
+    return { txt: parse(t.due).toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' }) + tm, cls: '' };
+  };
+  C.sum = (a, k) => a.reduce((s, x) => s + (+x[k] || 0), 0);
+  C.recWeek = function () {
+    const a = monday(new Date()), from = ymd(a), to = ymd(addDays(a, 6));
+    return S.rec.log.filter((d) => d >= from && d <= to).length;
+  };
+  C.pct = (a, b) => (b > 0 ? Math.max(0, Math.min(100, a / b * 100)) : 0);
+  C.fdate = (s) => (s ? parse(s).toLocaleDateString('sv-SE', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+  C.openTasks = function (kind) {
+    return S.tasks.filter((t) => !t.done && (!kind || t.kind === kind)).sort((a, b) => {
+      const ad = a.due || '9999', bd = b.due || '9999';
+      if (ad !== bd) return ad < bd ? -1 : 1;
+      if ((a.time || '') !== (b.time || '')) return (a.time || '') < (b.time || '') ? -1 : 1;
+      return a.prio - b.prio;
+    });
+  };
+  /* dagens påminnelser/att göra för en dag (i = 0 är idag och tar med försenat) */
+  C.dayTasks = function (kind, d, i) {
+    const ds = ymd(d);
+    return S.tasks.filter((t) => {
+      if (t.kind !== kind) return false;
+      if (t.due === ds) return true;
+      if (i === 0 && !t.done && t.due && t.due < ds) return true;
+      if (i === 0 && kind === 'todo' && !t.done && !t.due && t.prio === 1) return true;
+      if (i === 0 && kind === 'remind' && !t.done && !t.due) return true;
+      return false;
+    }).sort((a, b) => {
+      if (!!a.done !== !!b.done) return a.done ? 1 : -1;
+      if ((a.time || '') !== (b.time || '')) return (a.time || '') < (b.time || '') ? -1 : 1;
+      return a.prio - b.prio;
+    });
+  };
+
+  /* ---------- sömn ---------- */
+  const WORKC = { jysk: 1, medley: 1, meet: 1 };
+  const toMin = (t) => { const p = t.split(':'); return +p[0] * 60 + +p[1]; };
+  const fm = (m) => { m = ((Math.round(m) % 1440) + 1440) % 1440; return pad(Math.floor(m / 60)) + ':' + pad(m % 60); };
+  const r5 = (m) => Math.round(m / 5) * 5;
+  C.toMin = toMin;
+  C.sleepPlan = function (d) {
+    const c = S.sleep, hrs = +c.hours || 8, prep = +c.prep || 0, range = +c.range || 0, base = toMin(c.wake || '07:00');
+    const nxt = C.eventsOn(addDays(d, 1)).filter((e) => e.start && WORKC[e.cat]);
+    const tod = C.eventsOn(d).filter((e) => e.start && e.end && e.end > e.start && WORKC[e.cat]);
+    let first = nxt.length ? nxt[0] : null, wake = base, forced = false;
+    if (first) {
+      const need = Math.max(0, toMin(first.start) - prep);
+      if (need < base) { wake = need; forced = need < base - range; } else { wake = Math.min(need, base + range); }
+    }
+    wake = r5(wake);
+    let bed = wake - hrs * 60 + 1440, short = false;
+    const baseBed = base - hrs * 60 + 1440;
+    if (tod.length) {
+      const last = tod.reduce((m, e) => Math.max(m, toMin(e.end)), 0), earliest = last + 90;
+      if (bed < earliest) { bed = earliest; short = true; }
+    }
+    bed = r5(bed);
+    const slept = (1440 + wake - bed) / 60;
+    return { bed: fm(bed), wake: fm(wake), hrs: slept, short: short || slept < hrs - 0.01, forced, first, off: Math.abs(bed - baseBed) > range };
+  };
+
+  /* ---------- helgdagar, lön och fördelning ---------- */
+  function easter(y) {
+    const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4;
+    const l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const mo = Math.floor((h + l - 7 * m + 114) / 31), da = ((h + l - 7 * m + 114) % 31) + 1;
+    return new Date(y, mo - 1, da);
+  }
+  const holCache = {};
+  function holidays(y) {
+    if (holCache[y]) return holCache[y];
+    const E = easter(y), set = {}, add = (d) => { set[ymd(d)] = 1; }, plus = (n) => addDays(E, n);
+    add(new Date(y, 0, 1)); add(new Date(y, 0, 6)); add(plus(-2)); add(E); add(plus(1)); add(new Date(y, 4, 1));
+    add(plus(39)); add(plus(49)); add(new Date(y, 5, 6));
+    for (let d = 20; d <= 26; d++) { const x = new Date(y, 5, d); if (x.getDay() === 6) add(x); }
+    for (let n = 0; n < 7; n++) { const z = new Date(y, 9, 31 + n); if (z.getDay() === 6) add(z); }
+    add(new Date(y, 11, 25)); add(new Date(y, 11, 26));
+    holCache[y] = set;
+    return set;
+  }
+  C.isHoliday = (d) => !!holidays(d.getFullYear())[ymd(d)];
+  C.isBankDay = function (d) {
+    const dow = d.getDay(), m = d.getMonth(), da = d.getDate();
+    if (dow === 0 || dow === 6 || C.isHoliday(d)) return false;
+    if (m === 11 && (da === 24 || da === 31)) return false;
+    if (m === 5 && dow === 5 && da >= 19 && da <= 25) return false;
+    return true;
+  };
+  C.payDate = function (y, m) { let d = new Date(y, m, 25); while (!C.isBankDay(d)) d = addDays(d, -1); return d; };
+  C.prevYm = function (ym) { const q = ym.split('-'), d = new Date(+q[0], +q[1] - 2, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); };
+
+  C.shiftParts = function (e, d) {
+    const s = toMin(e.start), en = toMin(e.end), total = Math.max(0, en - s), dow = d.getDay();
+    let ob = 0;
+    if (e.cat === 'jysk') {
+      if (dow === 0 || C.isHoliday(d)) ob = total;
+      else if (dow === 6) ob = Math.max(0, en - Math.max(s, 720));
+    }
+    let brk = S.pay.brkPaid ? 0 : (+e.brk || 0), norm = total - ob;
+    const t = Math.min(norm, brk);
+    norm -= t; brk -= t; ob -= Math.min(ob, brk);
+    return { norm: norm / 60, ob: ob / 60 };
+  };
+  C.monthPay = function (ym) {
+    const p = ym.split('-'), y = +p[0], m = +p[1] - 1, n = new Date(y, m + 1, 0).getDate();
+    const r = { jn: 0, jo: 0, mh: 0, shifts: 0 }, P = S.pay;
+    for (let i = 1; i <= n; i++) {
+      const d = new Date(y, m, i);
+      C.eventsOn(d).forEach((e) => {
+        if (!e.start || !e.end) return;
+        if (e.cat === 'jysk') { const a = C.shiftParts(e, d); r.jn += a.norm; r.jo += a.ob; r.shifts++; }
+        else if (e.cat === 'medley') { const b = C.shiftParts(e, d); r.mh += b.norm + b.ob; r.shifts++; }
+      });
+    }
+    r.jnPay = r.jn * P.jRate; r.joPay = r.jo * P.jRate * (1 + P.jOb / 100); r.mPay = r.mh * P.mRate;
+    r.gross = r.jnPay + r.joPay + r.mPay;
+    r.vacPay = r.gross * (P.vac / 100);
+    r.taxAmt = (r.gross + r.vacPay) * (P.tax / 100);
+    r.other = C.sum(S.income, 'amount');
+    r.net = r.gross + r.vacPay - r.taxAmt;
+    return r;
+  };
+  /* lön som betalas ut i månad ym = arbete i månaden innan (eller manuellt belopp) */
+  C.payoutFor = function (ym) {
+    const man = S.payins.filter((x) => x.month === ym)[0], from = C.prevYm(ym), R = C.monthPay(from);
+    return { net: (man ? (+man.amount || 0) : R.net) + R.other, manual: man || null, R, from };
+  };
+  C.fixedActive = (endStr) => S.fixed.filter((f) => !f.from || f.from <= endStr);
+  C.alloc = function (net, fixedSum) {
+    const left = Math.max(0, net - fixedSum), B = S.buffer, sp = S.split;
+    const remaining = Math.max(0, (+B.target || 0) - (+B.saved || 0)), phase = remaining > 0 ? 1 : 2;
+    const pb = phase === 1 ? sp.b1 : sp.b2, pl = phase === 1 ? sp.l1 : sp.l2, pi = phase === 1 ? sp.i1 : sp.i2;
+    let buf = left * pb / 100, inv = left * pi / 100, over = 0;
+    const life = left * pl / 100;
+    if (phase === 1 && buf > remaining) { over = buf - remaining; inv += over; buf = remaining; }
+    return { left, phase, buf, life, inv, over };
+  };
+  /* Samlad månadsbild för Ekonomi (samma siffror som gamla Pengar-fliken) */
+  C.econMonth = function (ym) {
+    const q = ym.split('-'), y = +q[0], mo = +q[1] - 1;
+    const endStr = ymd(new Date(y, mo + 1, 0));
+    const PO = C.payoutFor(ym), Rcur = C.monthPay(ym), pd = C.payDate(y, mo), npd = C.payDate(y, mo + 1);
+    const fx = C.fixedActive(endStr), fixedSum = C.sum(fx, 'amount'), A = C.alloc(PO.net, fixedSum);
+    const B = S.buffer, remaining = Math.max(0, (+B.target || 0) - (+B.saved || 0));
+    return { ym, y, mo, endStr, PO, R: PO.R, Rcur, pd, npd, fx, fixedSum, A, remaining };
+  };
+  /* Nästa lönedag från idag (den 25:e, eller bankdagen före) */
+  C.nextPayday = function (now) {
+    now = now || new Date();
+    const today = ymd(now);
+    let y = now.getFullYear(), m = now.getMonth(), pd = C.payDate(y, m);
+    if (ymd(pd) < today) { const n = new Date(y, m + 1, 1); y = n.getFullYear(); m = n.getMonth(); pd = C.payDate(y, m); }
+    return { date: pd, ym: y + '-' + pad(m + 1) };
+  };
+
+  /* ---------- karriär ---------- */
+  C.CCATS = [['bank', 'Bank och finans'], ['forsakring', 'Försäkring och risk'], ['redovisning', 'Ekonomi och redovisning'], ['affar', 'Affärer och försäljning'], ['inkop', 'Inköp och upphandling'], ['utveckling', 'Företagsutveckling'], ['admin', 'Administration och verksamhetsstöd'], ['analys', 'Analys och rapportering'], ['offentlig', 'Offentlig ekonomi och myndighetsadministration'], ['annat', 'Annat relevant']];
+  C.CCAT = {}; C.CCATS.forEach((c) => { C.CCAT[c[0]] = c[1]; });
+  C.PRIOL = { high: 'Hög', medium: 'Medel', low: 'Låg', not_eligible: 'Ej behörig' };
+  C.PRIOC = { high: 'ok', medium: 'mid', low: '', not_eligible: 'hi' };
+  C.JSTAT = [['discovered', 'Hittad'], ['under_review', 'Under granskning'], ['qualified', 'Kvalificerad'], ['awaiting_approval', 'Väntar på ditt godkännande'], ['approved', 'Godkänd'], ['prepared', 'Förberedd'], ['submitted', 'Inskickad'], ['responded', 'Arbetsgivaren har svarat'], ['interview_invited', 'Intervjuinbjudan'], ['interview_done', 'Intervju genomförd'], ['follow_up', 'Uppföljning krävs'], ['rejected', 'Avslag'], ['offer', 'Erbjudande'], ['accepted', 'Accepterat'], ['withdrawn', 'Återkallad'], ['closed', 'Stängd']];
+  C.JSTATL = {}; C.JSTAT.forEach((s) => { C.JSTATL[s[0]] = s[1]; });
+  C.CLOSED = { rejected: 1, withdrawn: 1, closed: 1, accepted: 1 };
+  C.RESPONDED = ['responded', 'interview_invited', 'interview_done', 'rejected', 'offer', 'accepted'];
+  C.INTERVIEWED = ['interview_invited', 'interview_done', 'offer', 'accepted'];
+  C.jRec = (j) => j.priority === 'high' || j.priority === 'medium';
+  C.scoreOf = (j) => (j.score && typeof j.score.total === 'number' ? j.score.total : -1);
+  C.dshort = (s) => (isYmd(s) ? parse(s.slice(0, 10)).toLocaleDateString('sv-SE', { day: 'numeric', month: 'short', year: s.slice(0, 4) === String(new Date().getFullYear()) ? undefined : 'numeric' }) : (s || ''));
+  C.byField = (k) => (a, b) => ((a[k] || '') < (b[k] || '') ? -1 : (a[k] || '') > (b[k] || '') ? 1 : 0);
+  /* jobb med deadline inom tre dagar, intervjuer idag och antal som väntar (gamla "Karriär idag") */
+  C.careerToday = function (jobs) {
+    const today = ymd(new Date()), lim = ymd(addDays(new Date(), 3)), J = jobs.filter((j) => !j.test);
+    const dl = J.filter((j) => !C.CLOSED[j.status] && !j.submittedAt && j.priority !== 'not_eligible' && isYmd(j.deadline) && j.deadline >= today && j.deadline <= lim).sort(C.byField('deadline'));
+    const iv = J.filter((j) => isYmd(j.interviewAt) && j.interviewAt.slice(0, 10) === today);
+    const wait = J.filter((j) => j.status === 'awaiting_approval');
+    return { dl, iv, wait };
+  };
+
+  /* ---------- sammanslagning vid konflikt (tre-vägs: bas, lokal, fjärr) ---------- */
+  /* jämförelse oberoende av nyckelordning (Postgres jsonb sorterar om nycklar) */
+  const canon = (v) => (Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v === undefined ? null : v));
+  C.canon = canon;
+  const same = (a, b) => canon(a) === canon(b);
+  const hasIds = (a) => Array.isArray(a) && a.length > 0 && a.every((x) => x && typeof x === 'object' && x.id != null);
+  /* listor med id (events, tasks, books …): union per id.
+     – finns i båda: lokal vinner om den ändrats lokalt sedan basen, annars fjärr
+     – bara lokal: ny lokalt → behåll; borttagen på fjärr → behåll bara om den ändrats lokalt
+     – bara fjärr: ny på fjärr → behåll; borttagen lokalt → behåll bara om den ändrats på fjärr */
+  function mergeById(base, local, remote) {
+    const m = (arr) => { const o = new Map(); (arr || []).forEach((x) => o.set(String(x.id), x)); return o; };
+    const B = m(base), L = m(local), R = m(remote), out = [], seen = new Set();
+    const pick = (id) => {
+      const b = B.get(id), l = L.get(id), r = R.get(id);
+      if (l && r) return b && same(l, b) ? r : l;
+      if (l) return !b || !same(l, b) ? l : null;
+      if (r) return !b || !same(r, b) ? r : null;
+      return null;
+    };
+    (remote || []).concat(local || []).forEach((x) => { const id = String(x.id); if (seen.has(id)) return; seen.add(id); const v = pick(id); if (v) out.push(v); });
+    return out;
+  }
+  function mergeVal(base, local, remote, key) {
+    if (same(local, base)) return remote === undefined ? local : remote; // inte ändrat lokalt → fjärr
+    if (same(remote, base)) return local;                               // bara ändrat lokalt → lokal
+    // ändrat på båda håll
+    if (key === 'mig' && Array.isArray(local) && Array.isArray(remote)) return Array.from(new Set(remote.concat(local)));
+    if ((hasIds(local) || hasIds(remote) || hasIds(base)) && (Array.isArray(local) || Array.isArray(remote))) return mergeById(base, local, remote);
+    if (local && remote && typeof local === 'object' && typeof remote === 'object' && !Array.isArray(local) && !Array.isArray(remote)) {
+      const o = {}, b = base && typeof base === 'object' ? base : {};
+      new Set(Object.keys(remote).concat(Object.keys(local))).forEach((k) => { const v = mergeVal(b[k], local[k], remote[k], k); if (v !== undefined) o[k] = v; });
+      return o;
+    }
+    return local; // skalär ändrad på båda håll: lokal vinner (den senaste ändringen på den här enheten)
+  }
+  C.merge3 = function (base, local, remote) {
+    base = base && typeof base === 'object' ? base : {};
+    const out = {};
+    new Set(Object.keys(remote || {}).concat(Object.keys(local || {}))).forEach((k) => {
+      const v = mergeVal(base[k], (local || {})[k], (remote || {})[k], k);
+      if (v !== undefined) out[k] = v;
+    });
+    return JSON.parse(JSON.stringify(out));
+  };
+
+  window.HQCore = C;
+})();

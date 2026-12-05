@@ -1,0 +1,1419 @@
+/* Adam HQ – gränssnitt. Bygger på HQCore (logik), Store (lagring) och Auth (lås). */
+(function () {
+  'use strict';
+  const C = window.HQCore, Store = window.Store, Auth = window.Auth;
+  const { esc, uid, pad, ymd, parse, addDays, monday, kr, fmtH, WD, safeUrl, isYmd } = C;
+  const $ = (s) => document.querySelector(s);
+  const ls = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* */ } },
+    del(k) { try { localStorage.removeItem(k); } catch (e) { /* */ } }
+  };
+  const KP = Store.mock ? 'hq-mock-' : 'hq-'; // testläget delar aldrig cache med riktiga data
+  const CACHE = KP + 'state-cache-v1', DIRTY = KP + 'state-dirty', BASE = KP + 'state-base', BASEDOC = KP + 'state-basedoc', CONFLICT = KP + 'state-conflict-', UIK = 'hq-ui-v1', THEME = 'hq-theme';
+  const canon = C.canon;
+
+  /* ---------- tillstånd ---------- */
+  let S = null, loaded = false;
+  const CAR = { meta: null, jobs: [], emps: [], reps: [], ready: false, err: '' };
+  const TT = { latest: null, daily: [], err: '', loading: false };
+  const todayStr = () => ymd(new Date());
+  const ui = Object.assign({
+    tab: 'hem', hemSeg: 'idag', day: todayStr(), week: ymd(monday(new Date())),
+    keSeg: 'oversikt', keSub: '', month: todayStr().slice(0, 7), cprio: '', ccat: '', cyear: String(new Date().getFullYear()),
+    halsaSeg: 'bocker', book: null, malSeg: 'paminnelser', ttSort: 'views'
+  }, (() => { try { const u = JSON.parse(ls.get(UIK) || '{}'); return { hemSeg: u.hemSeg, keSeg: u.keSeg, halsaSeg: u.halsaSeg, malSeg: u.malSeg, ttSort: u.ttSort }; } catch (e) { return {}; } })());
+  Object.keys(ui).forEach((k) => { if (ui[k] === undefined) delete ui[k]; });
+  ui.hemSeg = ui.hemSeg || 'idag'; ui.keSeg = ui.keSeg || 'oversikt'; ui.halsaSeg = ui.halsaSeg || 'bocker'; ui.malSeg = ui.malSeg || 'paminnelser'; ui.ttSort = ui.ttSort || 'views';
+  const saveUi = () => ls.set(UIK, JSON.stringify({ hemSeg: ui.hemSeg, keSeg: ui.keSeg, halsaSeg: ui.halsaSeg, malSeg: ui.malSeg, ttSort: ui.ttSort }));
+
+  /* ---------- tema ---------- */
+  function applyTheme() { const t = ls.get(THEME); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme'); }
+  applyTheme();
+
+  /* ---------- sparstatus ---------- */
+  let statusKind = '';
+  function setStatus(k) {
+    statusKind = k;
+    const el = $('#status'); if (!el) return;
+    el.className = 'status s-' + k;
+    el.textContent = { saved: 'Sparat', saving: 'Sparar…', error: 'Kunde inte spara – försöker igen', offline: 'Offline – visar sparad kopia', loading: 'Hämtar…', syncing: 'Synkar…' }[k] || '';
+  }
+
+  /* =========================================================
+     SYNK AV state
+     – base/baseDoc = fjärrversionen som S bygger på (updated_at + innehåll)
+     – skrivning är villkorad på base; konflikt → läs om, tre-vägs-sammanslagning, försök igen
+     – inget skrivs förrän en läsning från servern har lyckats under den här sessionen
+     ========================================================= */
+  let base = null, baseDoc = null, rowExists = false, remoteOk = false;
+  let timer = null, writing = false, again = false, editSeq = 0, retryDelay = 2000, retryTimer = null, pendingSnap = '';
+  let readTimer = null, readDelay = 3000, syncP = null;
+  const isDirty = () => ls.get(DIRTY) === '1';
+  function cacheLocal() { try { localStorage.setItem(CACHE, JSON.stringify(S)); } catch (e) { /* */ } }
+  function setBase(updatedAt, doc) {
+    base = updatedAt || null; baseDoc = doc ? JSON.parse(JSON.stringify(doc)) : null; rowExists = !!updatedAt;
+    ls.set(BASE, base || '');
+    try { localStorage.setItem(BASEDOC, JSON.stringify(baseDoc)); } catch (e) { /* */ }
+  }
+  /* sparar en lokal kopia vid konflikt, högst de tre senaste */
+  function keepConflictCopy(obj) {
+    ls.set(CONFLICT + Date.now(), JSON.stringify(obj));
+    try {
+      const keys = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.indexOf(CONFLICT) === 0) keys.push(k); }
+      keys.sort().slice(0, Math.max(0, keys.length - 3)).forEach((k) => localStorage.removeItem(k));
+    } catch (e) { /* */ }
+  }
+  function clearConflictCopies() {
+    try { const keys = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && (k.indexOf('hq-state-conflict-') === 0 || k.indexOf('hq-mock-state-conflict-') === 0)) keys.push(k); } keys.forEach((k) => localStorage.removeItem(k)); } catch (e) { /* */ }
+  }
+  function useState(obj) { S = C.normalize(obj); C.setState(S); }
+  function save() {
+    if (!loaded) return;
+    editSeq++;
+    cacheLocal(); ls.set(DIRTY, '1');
+    setStatus(remoteOk ? 'saving' : 'offline');
+    clearTimeout(timer);
+    timer = setTimeout(flush, 600);
+  }
+  /* för in fjärrversion i S. Med osparade lokala ändringar slås de ihop. */
+  function absorbRemote(remote) {
+    if (!remote) return;
+    if (remote.updated_at && remote.updated_at === base) return; // redan vår bas
+    if (!isDirty() && !writing) {
+      useState(remote.data); setBase(remote.updated_at, remote.data); cacheLocal();
+      return 'replaced';
+    }
+    const local = JSON.parse(JSON.stringify(S));
+    if (canon(remote.data) !== canon(local)) {
+      if (baseDoc == null || canon(remote.data) !== canon(baseDoc)) keepConflictCopy(local);
+      useState(C.merge3(baseDoc, local, remote.data));
+    }
+    setBase(remote.updated_at, remote.data); cacheLocal(); ls.set(DIRTY, '1');
+    return 'merged';
+  }
+  async function flush() {
+    clearTimeout(timer);
+    if (!loaded || !S) return;
+    if (!remoteOk) { setStatus('offline'); return; } // aldrig skriva blint utan en lyckad läsning
+    if (writing) { again = true; return; }
+    if (!isDirty()) { setStatus('saved'); return; }
+    writing = true; clearTimeout(retryTimer);
+    const seq = editSeq, snapObj = JSON.parse(JSON.stringify(S));
+    pendingSnap = canon(snapObj);
+    let conflicts = 0;
+    try {
+      for (;;) {
+        try {
+          const r = await Store.set('state', snapObj, rowExists ? base : null);
+          setBase(r.updated_at, snapObj);
+          if (seq === editSeq) { ls.set(DIRTY, '0'); setStatus('saved'); } else setStatus('saving');
+          retryDelay = 2000;
+          break;
+        } catch (e) {
+          if (e.code !== 'conflict' || ++conflicts > 4) throw e;
+          // någon annan har skrivit: läs om, slå ihop och försök igen
+          const remote = await Store.getDoc('state');
+          if (!remote) { rowExists = false; base = null; continue; }
+          const local = JSON.parse(JSON.stringify(S));
+          keepConflictCopy(local);
+          useState(C.merge3(baseDoc, local, remote.data));
+          setBase(remote.updated_at, remote.data); cacheLocal();
+          Object.keys(snapObj).forEach((k) => delete snapObj[k]); Object.assign(snapObj, JSON.parse(JSON.stringify(S)));
+          pendingSnap = canon(snapObj);
+          render();
+        }
+      }
+    } catch (e) {
+      console.warn('Kunde inte spara', e);
+      setStatus('error');
+      retryTimer = setTimeout(flush, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 30000);
+    } finally {
+      writing = false; pendingSnap = '';
+      if (again) { again = false; flush(); }
+    }
+  }
+  /* läser state från servern; vid fel: visa cache, försök igen med backoff */
+  async function readRemoteState() {
+    let remote;
+    try { remote = await Store.getDoc('state'); }
+    catch (e) {
+      console.warn(e);
+      setStatus('offline');
+      clearTimeout(readTimer);
+      readTimer = setTimeout(() => { resync(); }, readDelay);
+      readDelay = Math.min(readDelay * 2, 60000);
+      return { ok: false };
+    }
+    readDelay = 3000; clearTimeout(readTimer);
+    remoteOk = true;
+    return { ok: true, remote };
+  }
+  async function loadState() {
+    let cached = null;
+    try { const raw = localStorage.getItem(CACHE); if (raw) cached = JSON.parse(raw); } catch (e) { cached = null; }
+    base = ls.get(BASE) || null; rowExists = !!base;
+    try { baseDoc = JSON.parse(localStorage.getItem(BASEDOC) || 'null'); } catch (e) { baseDoc = null; }
+    if (cached) useState(cached);
+    const rr = await readRemoteState();
+    if (!rr.ok) { if (S) { loaded = true; return 'ok'; } return 'error'; }
+    const remote = rr.remote;
+    if (remote) {
+      if (!cached) { useState(remote.data); setBase(remote.updated_at, remote.data); ls.set(DIRTY, '0'); cacheLocal(); }
+      else if (isDirty() && remote.updated_at === base) { /* lokala ändringar ovanpå senaste versionen */ }
+      else absorbRemote(remote);
+      loaded = true;
+      if (isDirty()) { setStatus('saving'); flush(); } else setStatus('saved');
+      return 'ok';
+    }
+    // ingen rad på servern
+    rowExists = false; base = null;
+    if (cached) { loaded = true; ls.set(DIRTY, '1'); flush(); return 'ok'; }
+    return 'empty';
+  }
+  /* läs om state + karriär (upplåsning, synlig igen, återanslutning, online) */
+  function resync() {
+    if (!S || !loaded) return Promise.resolve();
+    if (syncP) return syncP;
+    setStatus('syncing');
+    syncP = (async () => {
+      const rr = await readRemoteState();
+      if (rr.ok) {
+        if (rr.remote) { if (absorbRemote(rr.remote)) render(); }
+        else { rowExists = false; base = null; }
+        await loadCareer();
+        render();
+        if (isDirty()) flush(); else setStatus('saved');
+      }
+    })().finally(() => { syncP = null; });
+    return syncP;
+  }
+  /* ändringar väntar tills en pågående omläsning är klar */
+  const whenSynced = (fn) => { if (syncP) { setStatus('syncing'); syncP.then(fn); } else fn(); };
+  window.addEventListener('online', () => { resync(); });
+
+  /* ---------- karriär och TikTok från docs ---------- */
+  const lastSeg = (p) => p.slice(p.lastIndexOf('/') + 1);
+  function sortReps() { CAR.reps.sort((a, b) => ((b.date || '') + (b.runAt || '') > (a.date || '') + (a.runAt || '') ? 1 : -1)); }
+  async function loadCareer() {
+    try {
+      const rows = await Store.list('career');
+      CAR.meta = null; CAR.jobs = []; CAR.emps = []; CAR.reps = [];
+      rows.forEach((r) => applyCareerDoc(r.path, r.data, true));
+      sortReps();
+      CAR.ready = true; CAR.err = '';
+    } catch (e) { console.warn(e); CAR.err = 'Karriärdata kunde inte läsas. Försök igen senare.'; }
+  }
+  function applyCareerDoc(path, data, bulk) {
+    const put = (arr, id) => {
+      const i = arr.findIndex((x) => x._id === id);
+      if (data == null) { if (i >= 0) arr.splice(i, 1); return; }
+      const o = Object.assign({}, data, { _id: id });
+      if (i >= 0) arr[i] = o; else arr.push(o);
+    };
+    if (path === 'career') CAR.meta = data;
+    else if (path.indexOf('career/jobs/') === 0) put(CAR.jobs, lastSeg(path));
+    else if (path.indexOf('career/employers/') === 0) put(CAR.emps, lastSeg(path));
+    else if (path.indexOf('career/reports/') === 0) { put(CAR.reps, lastSeg(path)); if (!bulk) sortReps(); }
+  }
+  async function loadTikTok() {
+    TT.loading = true;
+    try {
+      const [latest, daily] = await Promise.all([Store.get('tiktok/latest'), Store.list('tiktok/daily/')]);
+      TT.latest = latest; TT.daily = daily.map((r) => r.data).filter((d) => d && isYmd(d.date)).sort(C.byField('date'));
+      TT.err = '';
+    } catch (e) { console.warn(e); TT.err = 'Kunde inte hämta TikTok-statistiken just nu.'; }
+    TT.loading = false;
+  }
+  const realJobs = () => CAR.jobs.filter((j) => !j.test);
+  const jobById = (id) => CAR.jobs.filter((j) => j._id === id)[0];
+  const stripId = (o) => { const x = Object.assign({}, o); delete x._id; return x; };
+
+  /* ---------- små byggstenar ---------- */
+  const exTag = (x) => (x.ex ? '<span class="tag">exempel</span>' : '');
+  const ICON = {
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    more: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
+    chev: '<path d="m9 6 6 6-6 6"/>',
+    back: '<path d="m15 6-6 6 6 6"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>',
+    check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+    ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+    moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
+    coin: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v9M9.5 10a2.5 2 0 0 1 2.5-1.5c1.5 0 2.5.8 2.5 1.8s-1 1.5-2.5 1.7-2.5.7-2.5 1.8 1 1.7 2.5 1.7a2.5 2 0 0 0 2.5-1.5"/>',
+    brief: '<rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M3 12.5h18"/>'
+  };
+  const svg = (k, cls) => '<svg class="ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[k] + '</svg>';
+  const TABS = [
+    ['hem', 'Hem', '<path d="M3.5 11 12 4l8.5 7v8.5a1 1 0 0 1-1 1H15v-6H9v6H4.5a1 1 0 0 1-1-1z"/>'],
+    ['ke', 'Karriär', ICON.brief],
+    ['halsa', 'Hälsa', '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z"/>'],
+    ['musik', 'Musik', '<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>'],
+    ['mal', 'Mål', '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.8"/><circle cx="12" cy="12" r="1.2"/>']
+  ];
+  const TITLES = { hem: 'Hem', ke: 'Karriär & Ekonomi', halsa: 'Hälsa', musik: 'Musik', mal: 'Mål' };
+  const SEGS = {
+    hem: ['hemSeg', [['idag', 'Idag'], ['vecka', 'Vecka']]],
+    ke: ['keSeg', [['oversikt', 'Översikt'], ['jobb', 'Jobb'], ['ans', 'Ansökningar'], ['ekonomi', 'Ekonomi']]],
+    halsa: ['halsaSeg', [['bocker', 'Böcker'], ['gym', 'Gym'], ['somn', 'Sömn']]],
+    mal: ['malSeg', [['paminnelser', 'Påminnelser'], ['todo', 'Att göra'], ['mal', 'Mål']]]
+  };
+  const segHtml = (tab) => {
+    const s = SEGS[tab]; if (!s) return '';
+    return '<div class="seg' + (s[1].length > 3 ? ' n4' : '') + '" role="tablist" style="--n:' + s[1].length + '">' + s[1].map((x) => '<button role="tab" data-seg="' + s[0] + ':' + x[0] + '" aria-selected="' + (ui[s[0]] === x[0]) + '">' + x[1] + '</button>').join('') + '</div>';
+  };
+  const card = (title, body, action, cls) => '<section class="card' + (cls ? ' ' + cls : '') + '">' + (title || action ? '<div class="card-head"><h2>' + title + '</h2>' + (action || '') + '</div>' : '') + body + '</section>';
+  const link = (attrs, txt) => '<button class="link" ' + attrs + '>' + txt + '</button>';
+  const empty = (txt, act) => '<div class="empty">' + txt + (act ? '<div class="empty-act">' + act + '</div>' : '') + '</div>';
+  const greet = () => { const h = new Date().getHours(); return h < 5 ? 'God natt' : h < 10 ? 'God morgon' : h < 13 ? 'God förmiddag' : h < 18 ? 'God eftermiddag' : 'God kväll'; };
+  const longDate = (d) => d.toLocaleDateString('sv-SE', { weekday: 'long', day: 'numeric', month: 'long' });
+  const dayName = (d) => { const n = ymd(d); if (n === todayStr()) return 'Idag'; if (n === ymd(addDays(new Date(), 1))) return 'Imorgon'; return d.toLocaleDateString('sv-SE', { weekday: 'long', day: 'numeric', month: 'short' }); };
+  const nowHM = () => { const n = new Date(); return pad(n.getHours()) + ':' + pad(n.getMinutes()); };
+  const inMin = (m) => (m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : ''));
+  const linkify = (txt) => esc(txt).replace(/https:\/\/[^\s<>"']+/g, (u) => { const clean = u.replace(/[.,;:)]+$/, ''); const rest = u.slice(clean.length); return '<a href="' + clean + '" target="_blank" rel="noopener noreferrer">' + clean.replace(/^https:\/\//, '').slice(0, 38) + (clean.length > 46 ? '…' : '') + '</a>' + rest; });
+  const numFmt = (n) => Math.round(+n || 0).toLocaleString('sv-SE');
+  const pctFmt = (n) => (Math.round((+n || 0) * 10) / 10).toLocaleString('sv-SE') + ' %';
+
+  /* ---------- rader ---------- */
+  function evRow(e, past) {
+    const t = e.start ? '<b>' + esc(e.start) + '</b>' + (e.end ? '<span>' + esc(e.end) + '</span>' : '') : '<b class="allday">Heldag</b>';
+    const cl = C.CATS[e.cat] || '';
+    const meta = [cl, e.place && e.place !== cl ? e.place : '', e.brk ? 'rast ' + e.brk + ' min' : '', C.hours(e) ? fmtH(C.hours(e)) : '', e.weekly ? 'varje vecka' : ''].filter(Boolean).map(esc).join(' · ');
+    return '<button class="row ev' + (past ? ' past' : '') + '" data-edit="event:' + esc(e.id) + '"><span class="ev-time">' + t + '</span><i class="cbar c-' + esc(e.cat) + '"></i><span class="main"><b>' + esc(e.title) + exTag(e) + '</b><small>' + meta + '</small></span></button>';
+  }
+  function taskRow(t) {
+    const di = C.dueInfo(t);
+    const prio = (t.prio === 1 && !t.done) ? '<span class="pill hi">Hög</span>' : '';
+    const sub = [t.note, C.AL[t.tag]].filter(Boolean).map(esc).join(' · ');
+    return '<div class="row task' + (t.done ? ' done' : '') + '"><button class="check' + (t.done ? ' on' : '') + '" data-done="' + esc(t.id) + '" aria-label="' + (t.done ? 'Markera som ogjord' : 'Markera som klar') + '">' + (t.done ? svg('check') : '') + '</button>' +
+      '<button class="main" data-edit="' + (t.kind === 'remind' ? 'remind' : 'todo') + ':' + esc(t.id) + '"><b>' + esc(t.title) + exTag(t) + '</b>' + (sub ? '<small>' + sub + '</small>' : '') + '</button>' +
+      '<span class="pills">' + (di.txt && !t.done ? '<span class="pill ' + di.cls + '">' + esc(di.txt) + '</span>' : '') + prio + '</span></div>';
+  }
+  function goalRow(g) {
+    return '<button class="row goal" data-edit="goal:' + esc(g.id) + '"><span class="goal-top"><b>' + esc(g.title) + exTag(g) + '</b><span class="muted small nowrap">' + esc(g.current) + ' / ' + esc(g.target) + ' ' + esc(g.unit) + '</span></span><span class="bar"><i style="width:' + C.pct(g.current, g.target) + '%"></i></span></button>';
+  }
+  function jobRow(j, o) {
+    const dl = j.deadline ? 'sista dag ' + C.dshort(j.deadline) : 'sista dag okänd';
+    const sc = C.scoreOf(j);
+    const st = j.status || 'discovered';
+    return '<button class="row job" data-job="' + esc(j._id) + '"><span class="main"><b>' + esc(j.title || 'Okänd titel') + (j.test ? '<span class="tag">test</span>' : '') + '</b>' +
+      '<small>' + esc([j.employer, j.city].filter(Boolean).join(' · ')) + '</small>' +
+      '<small>' + esc([C.CCAT[j.category], dl].filter(Boolean).join(' · ')) + '</small>' +
+      '<span class="pills left">' + (o && o.noStatus ? '' : '<span class="pill st-' + esc(st) + '">' + esc(C.JSTATL[st] || 'Hittad') + '</span>') + '<span class="pill ' + (C.PRIOC[j.priority] || '') + '">' + esc(C.PRIOL[j.priority] || 'Ej bedömd') + '</span></span></span>' +
+      '<span class="score' + (sc >= 75 ? ' hi' : '') + '"><b>' + (sc >= 0 ? esc(sc) : '–') + '</b><small>/100</small></span></button>';
+  }
+  const jobSection = (title, arr, emptyTxt) => (!arr.length && !emptyTxt ? '' : card(esc(title), arr.length ? arr.map(jobRow).join('') : empty(esc(emptyTxt))));
+  function empRow(e) {
+    return '<button class="row" data-emp="' + esc(e._id) + '"><span class="main"><b>' + esc(e.name || e._id) + (e.spontaneous ? '<span class="tag">spontanansökan</span>' : '') + '</b><small>' + esc([e.industry, e.city].filter(Boolean).join(' · ')) + '</small></span><span class="amt muted">' + esc(e.jobsSeen || 0) + ' jobb</span>' + svg('chev', 'chev') + '</button>';
+  }
+
+  /* =========================================================
+     HEM
+     ========================================================= */
+  function nowNext() {
+    const now = new Date(), t = nowHM(), today = todayStr();
+    const cur = C.eventsOn(now).filter((e) => e.start && e.end && e.start <= t && t < e.end)[0];
+    if (cur) return { kind: 'Nu', e: cur, d: now };
+    for (let i = 0; i < 8; i++) {
+      const d = addDays(now, i);
+      const n = C.eventsOn(d).filter((e) => e.start && (i > 0 || e.start > t))[0];
+      if (n) return { kind: 'Nästa', e: n, d, today: ymd(d) === today };
+    }
+    return null;
+  }
+  function heroCard() {
+    const nn = nowNext();
+    if (!nn) return '<section class="hero empty-hero"><span class="eyebrow">Nästa</span><div class="hero-title">Inget inplanerat den närmaste veckan</div>' + link('data-add="event"', 'Lägg till pass eller händelse') + '</section>';
+    const e = nn.e, n = new Date();
+    const nowM = n.getHours() * 60 + n.getMinutes();
+    let when;
+    if (nn.kind === 'Nu') when = 'Slutar ' + esc(e.end) + ' · ' + inMin(C.toMin(e.end) - nowM) + ' kvar';
+    else if (nn.today) when = 'Idag ' + esc(e.start) + (e.end ? '–' + esc(e.end) : '') + ' · om ' + inMin(C.toMin(e.start) - nowM);
+    else when = esc(dayName(nn.d)) + ' ' + esc(e.start) + (e.end ? '–' + esc(e.end) : '');
+    return '<button class="hero" data-edit="event:' + esc(e.id) + '"><span class="eyebrow"><i class="dot c-' + esc(e.cat) + '"></i>' + nn.kind + ' · ' + esc(C.CATS[e.cat] || '') + '</span>' +
+      '<span class="hero-title">' + esc(e.title) + '</span><span class="hero-when">' + when + '</span>' + (e.place ? '<span class="hero-place">' + esc(e.place) + '</span>' : '') + '</button>';
+  }
+  function topTasks() {
+    const now = new Date(), today = todayStr();
+    const all = C.dayTasks('remind', now, 0).concat(C.dayTasks('todo', now, 0)).filter((t) => !t.done);
+    all.sort((a, b) => {
+      const ao = a.due && a.due < today ? 0 : 1, bo = b.due && b.due < today ? 0 : 1;
+      if (ao !== bo) return ao - bo;
+      const ad = a.due === today ? 0 : 1, bd = b.due === today ? 0 : 1;
+      if (ad !== bd) return ad - bd;
+      if ((a.prio || 2) !== (b.prio || 2)) return (a.prio || 2) - (b.prio || 2);
+      return (a.time || '99') < (b.time || '99') ? -1 : 1;
+    });
+    return all;
+  }
+  function careerPulse() {
+    if (!CAR.ready) return '';
+    const ct = C.careerToday(CAR.jobs);
+    const parts = [];
+    if (ct.wait.length) parts.push(ct.wait.length + (ct.wait.length === 1 ? ' ansökan väntar' : ' ansökningar väntar') + ' på ditt godkännande');
+    if (ct.iv.length) parts.push('intervju idag');
+    const dls = ct.wait.concat(ct.dl).filter((j) => isYmd(j.deadline) && j.deadline >= todayStr()).map((j) => j.deadline).sort();
+    if (dls.length) parts.push('deadline ' + C.dshort(dls[0]));
+    const txt = parts.length ? parts.join(' · ') : 'Inget som väntar på dig just nu';
+    return '<button class="pulse" data-go="ke:oversikt"><span class="pulse-ic">' + svg('brief') + '</span><span class="main"><small>Karriär</small><b>' + esc(txt.charAt(0).toUpperCase() + txt.slice(1)) + '</b></span>' + svg('chev', 'chev') + '</button>';
+  }
+  function moneyPulse() {
+    const np = C.nextPayday();
+    const PO = C.payoutFor(np.ym);
+    const d = np.date.toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' });
+    const days = Math.round((parse(ymd(np.date)) - parse(todayStr())) / 864e5);
+    const txt = PO.net > 0 ? '≈ ' + kr(PO.net) + ' efter skatt' : 'Inga pass inlagda för månaden innan';
+    return '<button class="pulse" data-go="ke:ekonomi"><span class="pulse-ic">' + svg('coin') + '</span><span class="main"><small>Lön ' + esc(d) + (days === 0 ? ' · idag' : ' · om ' + days + (days === 1 ? ' dag' : ' dagar')) + '</small><b>' + esc(txt) + '</b></span>' + svg('chev', 'chev') + '</button>';
+  }
+  function sleepMini(d, label) {
+    const p = C.sleepPlan(d);
+    const flags = (p.short ? '<span class="pill hi">Kort natt</span>' : '') + (p.forced ? '<span class="pill mid">Tidig morgon</span>' : '') + (p.off && !p.short ? '<span class="pill mid">Avviker från din vanliga tid</span>' : '');
+    const nd = addDays(d, 1), wd = nd.toLocaleDateString('sv-SE', { weekday: 'long' });
+    const why = p.first ? 'Du börjar ' + esc(p.first.start) + ' ' + (ymd(d) === todayStr() ? 'imorgon' : 'på ' + wd) + '.' : 'Inget fast att passa på morgonen, så vanlig väcktid.';
+    return '<button class="sleep" data-go="halsa:somn"><span class="eyebrow">' + svg('moon') + esc(label) + '</span><span class="sleep-nums"><span><small>Lägg dig</small><b>' + p.bed + '</b></span><span class="arrow">→</span><span><small>Vakna</small><b>' + p.wake + '</b></span><span><small>Sömn</small><b>' + fmtH(p.hrs) + '</b></span></span>' +
+      '<span class="small muted">' + why + '</span>' + (flags ? '<span class="pills left">' + flags + '</span>' : '') + '</button>';
+  }
+  function viewHemIdag() {
+    const now = new Date(), evs = C.eventsOn(now), t = nowHM();
+    let work = 0; evs.forEach((e) => { if (e.cat === 'jysk' || e.cat === 'medley') work += C.hours(e); });
+    let h = '';
+    if (S.sample) h += sampleBanner();
+    h += heroCard();
+    const sum = [evs.length ? evs.length + (evs.length === 1 ? ' sak' : ' saker') : '', work ? 'jobb ' + fmtH(work) : ''].filter(Boolean).join(' · ');
+    h += card('Idag' + (sum ? '<span class="h-sub">' + sum + '</span>' : ''), evs.length ? evs.map((e) => evRow(e, !!e.end && e.end < t)).join('') : empty('Inget inplanerat idag.', link('data-add="event" data-date="' + todayStr() + '"', 'Lägg till något')), link('data-add="event" data-date="' + todayStr() + '"', 'Lägg till'));
+    const tt = topTasks();
+    h += card('Viktigast idag', tt.length ? tt.slice(0, 3).map(taskRow).join('') + (tt.length > 3 ? '<button class="more" data-go="mal:paminnelser">+ ' + (tt.length - 3) + ' till</button>' : '') : empty('Inget som måste göras idag. Skönt.'), link('data-add="remind" data-date="' + todayStr() + '"', 'Lägg till'));
+    h += sleepMini(now, 'Sömn ikväll');
+    h += '<div class="pulses">' + careerPulse() + moneyPulse() + '</div>';
+    return h;
+  }
+  function viewHemVecka() {
+    const mon = parse(ui.week), end = addDays(mon, 6), today = todayStr();
+    const lbl = mon.toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' }) + ' – ' + end.toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' });
+    const wk = { jobb: 0, train: 0, rec: 0 };
+    let days = '';
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(mon, i), evs = C.eventsOn(d);
+      evs.forEach((e) => { if (e.cat === 'jysk' || e.cat === 'medley') wk.jobb += C.hours(e); if (e.cat === 'train') wk.train++; if (e.cat === 'rec') wk.rec++; });
+      days += '<button class="day' + (ymd(d) === ui.day ? ' sel' : '') + (ymd(d) === today ? ' today' : '') + '" data-day="' + ymd(d) + '" aria-label="' + esc(dayName(d)) + '"><small>' + WD[i] + '</small><b>' + d.getDate() + '</b><span class="dots">' + evs.slice(0, 4).map((e) => '<i class="c-' + esc(e.cat) + '"></i>').join('') + '</span></button>';
+    }
+    let h = '<section class="card"><div class="navbar"><button class="iconbtn" data-week="-1" aria-label="Förra veckan">' + svg('back') + '</button><button class="lbl" data-week="0">' + esc(lbl) + '</button><button class="iconbtn" data-week="1" aria-label="Nästa vecka">' + svg('chev') + '</button></div><div class="days">' + days + '</div>' +
+      '<div class="stats3"><div><b>' + fmtH(wk.jobb) + '</b><small>jobb</small></div><div><b>' + wk.train + '</b><small>träningspass</small></div><div><b>' + wk.rec + '</b><small>inspelningar</small></div></div><div class="small muted center">Jobbtimmar räknas utan rast.</div></section>';
+    const sel = parse(ui.day), evs2 = C.eventsOn(sel), isToday = ui.day === today;
+    const t = nowHM();
+    h += card('<span class="cap">' + esc(dayName(sel)) + '</span>', evs2.length ? evs2.map((e) => evRow(e, isToday && !!e.end && e.end < t)).join('') : empty('Inget planerat. Lägg till jobb, träning eller en inspelning.'), link('data-add="event" data-date="' + ui.day + '"', 'Lägg till'));
+    const di = Math.round((sel - parse(today)) / 864e5);
+    const rem = C.dayTasks('remind', sel, di === 0 ? 0 : 1), todo = C.dayTasks('todo', sel, di === 0 ? 0 : 1);
+    if (rem.length || todo.length) h += card('Påminnelser och att göra', rem.concat(todo).map(taskRow).join(''), link('data-add="remind" data-date="' + ui.day + '"', 'Lägg till'));
+    h += sleepMini(sel, di === 0 ? 'Sömn ikväll' : 'Natten mot ' + addDays(sel, 1).toLocaleDateString('sv-SE', { weekday: 'long' }));
+    return h;
+  }
+  function sampleBanner() { return '<div class="banner"><span>Delar av det här är exempeldata. Byt ut den mot dina egna uppgifter.</span><button class="btn small" data-act="clearSample">Rensa exempel</button></div>'; }
+
+  /* =========================================================
+     KARRIÄR & EKONOMI
+     ========================================================= */
+  function careerGuard() {
+    if (CAR.err) return '<div class="banner"><span>' + esc(CAR.err) + '</span><button class="btn small" data-act="reloadCareer">Försök igen</button></div>';
+    if (!CAR.ready) return card('', empty('Hämtar karriärdata…'));
+    return '';
+  }
+  function viewKeOversikt() {
+    let h = careerGuard();
+    const J = realJobs(), today = todayStr();
+    if (CAR.ready) {
+      const wait = J.filter((j) => j.status === 'awaiting_approval').sort(C.byField('deadline'));
+      h += card('Väntar på ditt godkännande' + (wait.length ? '<span class="count">' + wait.length + '</span>' : ''), wait.length ? wait.map((j) => jobRow(j, { noStatus: true })).join('') + '<div class="small muted note">Inget skickas utan att du godkänner. Du skickar själv och markerar sedan ansökan som inskickad.</div>' : empty('Inga ansökningar väntar på dig.'), '', wait.length ? 'accent' : '');
+      const open = J.filter((j) => !C.CLOSED[j.status]);
+      const dls = open.filter((j) => isYmd(j.deadline) && j.deadline >= today && !j.submittedAt && j.priority !== 'not_eligible' && j.status !== 'awaiting_approval').sort(C.byField('deadline'));
+      h += card('Kommande deadlines', dls.length ? dls.slice(0, 4).map(jobRow).join('') + (dls.length > 4 ? '<button class="more" data-seg="keSeg:jobb">Visa alla jobb</button>' : '') : empty('Inga kommande deadlines.'));
+      const rep = CAR.reps.filter((r) => !r.test)[0] || CAR.reps[0];
+      if (rep) {
+        const c = rep.counts || {};
+        h += card('Dagsrapport <span class="h-sub">' + esc(C.dshort(rep.date)) + (rep.test ? ' (test)' : '') + '</span>',
+          '<div class="stats3"><div><b>' + esc(c.newFound || 0) + '</b><small>nya jobb</small></div><div><b>' + esc(c.relevant || 0) + '</b><small>relevanta</small></div><div><b>' + esc(c.high || 0) + '</b><small>hög prioritet</small></div></div>' +
+          (rep.summary ? '<p class="body-text">' + esc(rep.summary) + '</p>' : ''), link('data-act="report"', 'Hela rapporten'));
+      } else h += card('Dagsrapport', empty('Ingen dagsrapport ännu. Den dagliga sökningen fyller på här när den är aktiverad.'));
+      // övrigt från gamla översikten, visas bara när det finns något
+      h += jobSection('Intervjuer', J.filter((j) => isYmd(j.interviewAt) && j.interviewAt >= today).sort(C.byField('interviewAt')), '');
+      h += jobSection('Uppföljning', open.filter((j) => isYmd(j.followUpAt) && j.followUpAt <= ymd(addDays(new Date(), 3))).sort(C.byField('followUpAt')), '');
+      h += jobSection('Senaste svar från arbetsgivare', J.filter((j) => isYmd(j.responseAt)).sort((a, b) => (a.responseAt < b.responseAt ? 1 : -1)).slice(0, 5), '');
+    }
+    // pengar
+    const E = C.econMonth(todayStr().slice(0, 7)), B = S.buffer;
+    h += '<button class="card tapcard" data-seg="keSeg:ekonomi"><span class="card-head"><h2>Lön ' + esc(E.pd.toLocaleDateString('sv-SE', { day: 'numeric', month: 'long' })) + '</h2>' + svg('chev', 'chev') + '</span><span class="big">' + (E.PO.net > 0 ? kr(E.PO.net) : '–') + '</span><span class="small muted">' + (E.PO.net > 0 ? (E.PO.manual ? 'Belopp du har skrivit in själv.' : 'Efter skatt, för arbete i ' + esc(monthName(E.PO.from)) + '.') : 'Inga pass inlagda för ' + esc(monthName(E.PO.from)) + '.') + '</span>' +
+      (B.target > 0 ? '<span class="sub-head"><span>Buffert</span><span class="muted">' + kr(B.saved) + ' av ' + kr(B.target) + '</span></span><span class="bar"><i style="width:' + C.pct(B.saved, B.target) + '%"></i></span>' : '') + '</button>';
+    if (CAR.ready) {
+      const sp = CAR.emps.filter((e) => e.spontaneous);
+      if (sp.length) h += card('Möjliga spontanansökningar', sp.slice(0, 6).map(empRow).join(''));
+      h += '<div class="linklist"><button class="row" data-sub="arb"><span class="main"><b>Arbetsgivare</b><small>' + CAR.emps.length + ' st</small></span>' + svg('chev', 'chev') + '</button>' +
+        '<button class="row" data-sub="stat"><span class="main"><b>Statistik</b><small>Från sökning till ansökan, per månad, kategori och CV</small></span>' + svg('chev', 'chev') + '</button>' +
+        '<button class="row" data-act="export"><span class="main"><b>Exportera all data</b><small>JSON-fil med allt i appen</small></span>' + svg('chev', 'chev') + '</button></div>';
+    }
+    return h;
+  }
+  function viewKeJobb() {
+    let h = careerGuard(); if (!CAR.ready) return h;
+    const pr = [['', 'Alla'], ['high', 'Hög'], ['medium', 'Medel'], ['low', 'Låg'], ['not_eligible', 'Ej behörig']];
+    const J = CAR.jobs.filter((j) => (!ui.cprio || j.priority === ui.cprio) && (!ui.ccat || j.category === ui.ccat));
+    J.sort((a, b) => { const ca = C.CLOSED[a.status] ? 1 : 0, cb = C.CLOSED[b.status] ? 1 : 0; if (ca !== cb) return ca - cb; return (C.scoreOf(b) - C.scoreOf(a)) || ((b.discoveredAt || '') > (a.discoveredAt || '') ? 1 : -1); });
+    h += '<div class="filters"><div class="chips">' + pr.map((p) => '<button class="chip" data-cprio="' + p[0] + '" aria-pressed="' + (ui.cprio === p[0]) + '">' + p[1] + '</button>').join('') + '</div>' +
+      '<label class="sr" for="ccat">Kategori</label><select id="ccat" class="select">' + '<option value="">Alla kategorier</option>' + C.CCATS.map((c) => '<option value="' + c[0] + '"' + (ui.ccat === c[0] ? ' selected' : '') + '>' + esc(c[1]) + '</option>').join('') + '</select></div>';
+    h += card(J.length + ' jobb', J.length ? J.map(jobRow).join('') : empty('Inga jobb matchar filtret.'), link('data-act="addjob"', 'Lägg till jobb'));
+    return h;
+  }
+  function viewKeAns() {
+    let h = careerGuard(); if (!CAR.ready) return h;
+    const order = C.JSTAT.slice(3);
+    const J = CAR.jobs.filter((j) => order.some((s) => s[0] === j.status));
+    if (!J.length) return h + card('', empty('Inga ansökningar ännu. När ett jobb får status "Väntar på ditt godkännande" hamnar det här.'));
+    const counts = order.map((s) => [s, J.filter((j) => j.status === s[0]).length]).filter((x) => x[1]);
+    h += '<div class="statusstrip">' + counts.map((x) => '<span><b>' + x[1] + '</b><small>' + esc(x[0][1]) + '</small></span>').join('') + '</div>';
+    return h + order.map((s) => { const g = J.filter((j) => j.status === s[0]); return g.length ? jobSection(s[1] + ' (' + g.length + ')', g, '') : ''; }).join('');
+  }
+  function viewKeArb() {
+    const E = CAR.emps.slice().sort((a, b) => ((b.spontaneous ? 1 : 0) - (a.spontaneous ? 1 : 0)) || ((b.jobsSeen || 0) - (a.jobsSeen || 0)) || ((a.name || '') < (b.name || '') ? -1 : 1));
+    return careerGuard() + card(E.length + ' arbetsgivare', E.length ? E.map(empRow).join('') : empty('Arbetsgivare läggs till automatiskt när jobb hittas.'));
+  }
+  function viewKeStat() {
+    let h = careerGuard(); if (!CAR.ready) return h;
+    const J = realJobs(), yr = ui.cyear;
+    const f = [['Hittade', J.length], ['Granskade', J.filter((j) => !!j.reviewedAt).length], ['Rekommenderade', J.filter(C.jRec).length], ['Godkända av dig', J.filter((j) => !!j.approvedAt).length], ['Inskickade', J.filter((j) => !!j.submittedAt).length]];
+    const mx = Math.max(1, f[0][1]);
+    h += card('Från sökning till ansökan', f.map((x) => '<div class="sub-head"><span>' + x[0] + '</span><b class="tnum">' + x[1] + '</b></div><div class="bar"><i style="width:' + C.pct(x[1], mx) + '%"></i></div>').join('') + '<div class="small muted note">Varje jobb räknas en gång per steg. Inskickad räknas bara när du själv har markerat ansökan som inskickad.</div>');
+    const years = {}; years[String(new Date().getFullYear())] = 1;
+    J.forEach((j) => { if (isYmd(j.discoveredAt)) years[j.discoveredAt.slice(0, 4)] = 1; if (isYmd(j.submittedAt)) years[j.submittedAt.slice(0, 4)] = 1; });
+    const inY = (s) => isYmd(s) && (yr === 'all' || s.slice(0, 4) === yr);
+    const found = J.filter((j) => inY(j.discoveredAt)), sub = J.filter((j) => inY(j.submittedAt));
+    const resp = sub.filter((j) => isYmd(j.responseAt) || C.RESPONDED.indexOf(j.status) >= 0);
+    const inter = sub.filter((j) => isYmd(j.interviewAt) || C.INTERVIEWED.indexOf(j.status) >= 0);
+    const rej = sub.filter((j) => j.status === 'rejected'), off = sub.filter((j) => j.status === 'offer' || j.status === 'accepted');
+    const days = sub.filter((j) => isYmd(j.responseAt)).map((j) => (parse(j.responseAt.slice(0, 10)) - parse(j.submittedAt.slice(0, 10))) / 864e5);
+    const rate = (a, b) => (b ? Math.round(a / b * 100) + ' %' : '–');
+    h += '<div class="filters"><label class="sr" for="cyear">Period</label><select id="cyear" class="select"><option value="all"' + (yr === 'all' ? ' selected' : '') + '>Alla år</option>' + Object.keys(years).sort().reverse().map((y) => '<option value="' + y + '"' + (yr === y ? ' selected' : '') + '>' + y + '</option>').join('') + '</select></div>';
+    h += card('Resultat', '<div class="grid3">' + [['Hittade', found.length], ['Inskickade', sub.length], ['Svar', rate(resp.length, sub.length)], ['Intervjuer', rate(inter.length, sub.length)], ['Avslag', rate(rej.length, sub.length)], ['Erbjudanden', off.length]].map((x) => '<div class="num"><small>' + x[0] + '</small><b>' + x[1] + '</b></div>').join('') + '</div>' +
+      '<div class="small muted note">Svar, intervjuer och avslag räknas som andel av inskickade ansökningar.' + (days.length ? ' Snittid till svar: ' + Math.round(days.reduce((a, b) => a + b, 0) / days.length) + ' dagar.' : '') + ' Testposter räknas inte.</div>');
+    const tbl = (head, rows) => '<div class="tblwrap"><table class="tbl"><thead><tr>' + head.map((x) => '<th>' + x + '</th>').join('') + '</tr></thead><tbody>' + rows.map((r) => '<tr>' + r.map((x) => '<td>' + esc(x) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>';
+    if (yr !== 'all') {
+      const MN = ['jan', 'feb', 'mar', 'apr', 'maj', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'], mrows = [];
+      for (let m = 1; m <= 12; m++) {
+        const key = yr + '-' + pad(m);
+        const cnt = (k) => J.filter((j) => isYmd(j[k]) && j[k].slice(0, 7) === key).length;
+        mrows.push([MN[m - 1], cnt('discoveredAt'), cnt('submittedAt'), cnt('interviewAt')]);
+      }
+      h += card('Per månad', tbl(['Månad', 'Hittade', 'Inskickade', 'Intervjuer'], mrows));
+    }
+    const crows = C.CCATS.map((c) => { const fc = found.filter((j) => j.category === c[0]).length, sc = sub.filter((j) => j.category === c[0]); return [c[1], fc, sc.length, sc.filter((j) => C.INTERVIEWED.indexOf(j.status) >= 0 || isYmd(j.interviewAt)).length]; }).filter((r) => r[1] || r[2]);
+    if (crows.length) h += card('Per kategori', tbl(['Kategori', 'Hittade', 'Inskickade', 'Intervjuer'], crows));
+    const cv = {}; sub.forEach((j) => { const k = j.cvVersion || 'Ej angiven'; cv[k] = cv[k] || [0, 0, 0]; cv[k][0]++; if (isYmd(j.responseAt) || C.RESPONDED.indexOf(j.status) >= 0) cv[k][1]++; if (isYmd(j.interviewAt) || C.INTERVIEWED.indexOf(j.status) >= 0) cv[k][2]++; });
+    const cvr = Object.keys(cv).map((k) => [k, cv[k][0], cv[k][1], cv[k][2]]);
+    if (cvr.length) h += card('Per CV-version', tbl(['CV', 'Inskickade', 'Svar', 'Intervjuer'], cvr));
+    const reps = CAR.reps.filter((r) => !r.test && inY(r.date)).slice(0, 14);
+    if (reps.length) h += card('Senaste dagsrapporter', tbl(['Datum', 'Nya', 'Relevanta', 'Hög prio'], reps.map((r) => { const c = r.counts || {}; return [C.dshort(r.date), c.newFound || 0, c.relevant || 0, c.high || 0]; })));
+    h += card('Säkerhetskopia', '<div class="small muted">Sparar all data i appen, både karriärdata och resten, som en JSON-fil.</div><div class="btns"><button class="btn ghost" data-act="export">Exportera all data</button></div>');
+    return h;
+  }
+
+  const monthName = (s) => { const p = s.split('-'); return new Date(+p[0], +p[1] - 1, 1).toLocaleDateString('sv-SE', { month: 'long' }); };
+  function viewKeEkonomi() {
+    const ym = ui.month, E = C.econMonth(ym), P = S.pay, B = S.buffer, PO = E.PO, R = E.R, Rcur = E.Rcur, A = E.A;
+    const label = new Date(E.y, E.mo, 1).toLocaleDateString('sv-SE', { month: 'long', year: 'numeric' });
+    const dstr = (d) => d.toLocaleDateString('sv-SE', { day: 'numeric', month: 'long' });
+    const prow = (t, sub, amt) => '<div class="row static"><span class="main"><b>' + esc(t) + '</b>' + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</span><span class="amt">' + amt + '</span></div>';
+    let h = S.sample ? sampleBanner() : '';
+    h += '<section class="card"><div class="navbar"><button class="iconbtn" data-month="-1" aria-label="Förra månaden">' + svg('back') + '</button><button class="lbl cap" data-month="0">' + esc(label) + '</button><button class="iconbtn" data-month="1" aria-label="Nästa månad">' + svg('chev') + '</button></div>';
+    h += '<div class="eyebrow mt">Lön som betalas ut ' + esc(dstr(E.pd)) + '</div>';
+    if (PO.net > 0) {
+      h += '<div class="big">' + kr(PO.net) + '</div><div class="small muted">' + (PO.manual ? 'Belopp du har skrivit in själv.' : 'Efter skatt, för arbete i ' + esc(monthName(PO.from)) + '.') + '</div>';
+      if (!PO.manual && R.shifts) {
+        let b = '';
+        if (R.jn > 0) b += prow('Jysk, ordinarie tid', fmtH(R.jn) + ' × ' + P.jRate + ' kr', kr(R.jnPay));
+        if (R.jo > 0) b += prow('Jysk, OB', fmtH(R.jo) + ' × ' + Math.round(P.jRate * (1 + P.jOb / 100)) + ' kr (lördag efter 12, söndag och röda dagar)', kr(R.joPay));
+        if (R.mh > 0) b += prow('Medley', fmtH(R.mh) + ' × ' + P.mRate + ' kr', kr(R.mPay));
+        if (P.vac > 0) b += prow('Semesterersättning', P.vac + ' %', kr(R.vacPay));
+        b += prow('Före skatt', '', kr(R.gross + R.vacPay)) + prow('Skatt', P.tax + ' %', '−' + kr(R.taxAmt));
+        if (R.other) b += prow('Övrig inkomst', '', kr(R.other));
+        h += '<details class="calc"><summary>Så räknas det (' + R.shifts + ' pass)</summary>' + b + '</details>';
+      }
+    } else {
+      h += '<div class="empty">Den här lönen gäller arbete i ' + esc(monthName(PO.from)) + ', och inga pass är inlagda för den månaden. Skriv in beloppet när du vet det, eller lägg in passen under Hem › Vecka.</div>';
+    }
+    h += '<div class="btns"><button class="btn ghost" ' + (PO.manual ? 'data-edit="payin:' + esc(PO.manual.id) + '"' : 'data-add="payin" data-ym="' + ym + '"') + '>' + (PO.manual ? 'Ändra belopp' : 'Ange belopp själv') + '</button><button class="btn ghost" data-edit="pay:p">Lönuppgifter</button></div>';
+    h += '<div class="small muted note">' + (Rcur.shifts ? 'Intjänat i ' + esc(monthName(ym)) + ': ' + kr(Rcur.net) + ' efter skatt (' + fmtH(Rcur.jn + Rcur.jo + Rcur.mh) + '), betalas ut ' + esc(dstr(E.npd)) + '.' : 'Inga pass inlagda för ' + esc(monthName(ym)) + ' ännu.') + ' Rast och skatt är antaganden, ändra under Lönuppgifter.</div></section>';
+
+    const pc = (v) => (A.left > 0 ? Math.round(v / A.left * 100) + ' % av det som är kvar' : '');
+    const arow = (t, sub, amt, col) => '<div class="row static"><i class="dot" style="background:' + col + '"></i><span class="main"><b>' + esc(t) + '</b>' + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</span><span class="amt">' + kr(amt) + '</span></div>';
+    const sp = S.split;
+    let ab = '<div class="grid2"><div class="num"><small>Fasta utgifter</small><b>' + kr(E.fixedSum) + '</b></div><div class="num"><small>Kvar efter fasta</small><b>' + kr(A.left) + '</b></div></div>';
+    if (A.left > 0) ab += '<div class="alloc">' + [[A.buf, 'var(--c-buf)'], [A.life, 'var(--c-life)'], [A.inv, 'var(--c-inv)']].map((s) => '<i style="flex:' + Math.round(s[0]) + ' 1 0;background:' + s[1] + '"></i>').join('') + '</div>';
+    ab += arow('Buffert', pc(A.buf), A.buf, 'var(--c-buf)') + arow('Vardag och fickpengar', pc(A.life), A.life, 'var(--c-life)') + arow('Investera', pc(A.inv), A.inv, 'var(--c-inv)');
+    ab += '<div class="small muted note">' + (A.phase === 1 ? 'Steg 1: bygg buffert till ' + kr(B.target) + '. Fördelning ' + esc(sp.b1) + ' / ' + esc(sp.l1) + ' / ' + esc(sp.i1) + '.' : 'Steg 2: bufferten är nådd. Fördelning ' + esc(sp.b2) + ' / ' + esc(sp.l2) + ' / ' + esc(sp.i2) + '.') + (A.over > 0 ? ' ' + kr(A.over) + ' som översteg buffertmålet går till investering.' : '') + '</div>';
+    h += card('Så fördelas lönen', ab, link('data-edit="split:s"', 'Ändra'));
+
+    h += card('Buffert', '<div><b class="big md">' + kr(B.saved) + '</b> <span class="muted">av ' + kr(B.target) + '</span></div><div class="bar"><i style="width:' + C.pct(B.saved, B.target) + '%"></i></div>' +
+      '<div class="small muted">' + (E.remaining <= 0 ? 'Målet är nått.' : (A.buf > 0 ? 'Med lönen i ' + esc(monthName(ym)) + ' (' + kr(A.buf) + ' till buffert) är du framme om ungefär ' + Math.ceil(E.remaining / A.buf) + ' löner.' : 'Lägg in lön eller pass så räknar jag ut när du är framme.')) + '</div>', link('data-edit="buffer:b"', 'Uppdatera'));
+    h += card('Investeringar', '<div><b class="big md">' + kr(B.invested) + '</b> <span class="muted">investerat hittills</span></div><div class="small muted note">Planerat av lönen i ' + esc(monthName(ym)) + ': ' + kr(A.inv) + ' i indexfonder och aktier.</div>', link('data-edit="buffer:b"', 'Uppdatera'));
+
+    const groups = C.GROUPS.filter((g) => S.fixed.some((f) => f.group === g));
+    const subs = E.fx.filter((f) => f.group === 'Abonnemang');
+    h += card('Fasta utgifter och abonnemang', (subs.length ? '<div class="small muted">' + subs.length + ' abonnemang = ' + kr(C.sum(subs, 'amount') * 12) + ' per år.</div>' : '') +
+      (groups.length ? groups.map((g) => {
+        const items = S.fixed.filter((f) => f.group === g), act = items.filter((f) => !f.from || f.from <= E.endStr);
+        return '<div class="sec-title">' + esc(g) + ' · ' + kr(C.sum(act, 'amount')) + '</div>' + items.map((f) => {
+          const off = f.from && f.from > E.endStr;
+          return '<button class="row" data-edit="fixed:' + esc(f.id) + '"><span class="main"><b>' + esc(f.name) + exTag(f) + '</b><small>' + (off ? 'Börjar dras ' + esc(C.fdate(f.from)) : (f.day ? 'Dras den ' + esc(f.day) + ':e' : 'Dras varje månad')) + '</small></span><span class="amt' + (off ? ' muted' : '') + '">' + kr(f.amount) + '</span></button>';
+        }).join('');
+      }).join('') : empty('Lägg in hyra, abonnemang och annat som dras varje månad.')), link('data-add="fixed"', 'Lägg till'));
+
+    const perH = P.jRate * (1 - P.tax / 100);
+    const wishes = S.wishes.filter((w) => !w.done).sort((a, b) => a.prio - b.prio || a.cost - b.cost);
+    h += card('Önskelista, är det värt det?', wishes.length ? wishes.map((w) => {
+      const share = [perH > 0 ? '≈ ' + fmtH(w.cost / perH) + ' arbete efter skatt' : '', A.life > 0 ? Math.round(w.cost / A.life * 100) + ' % av månadens fickpengar' : ''].filter(Boolean).join(' · ');
+      return '<button class="row wish" data-edit="wish:' + esc(w.id) + '"><span class="main"><b>' + esc(w.name) + exTag(w) + '</b><small>' + (w.why ? esc(w.why) : 'Skriv vad det ger dig') + '</small>' + (share ? '<small class="share">' + esc(share) + '</small>' : '') + '</span>' +
+        '<span class="right"><span class="amt">' + kr(w.cost) + '</span><span class="pill ' + (w.prio === 1 ? 'ok' : '') + '">' + (w.prio === 1 ? 'Först' : w.prio === 2 ? 'Sen' : 'Kanske') + '</span></span></button>';
+    }).join('') : empty('Samla det du vill köpa eller göra här, och skriv vad det ger dig.'), link('data-add="wish"', 'Lägg till'));
+
+    h += card('Övrig inkomst per månad', S.income.length ? S.income.map((i) => '<button class="row" data-edit="income:' + esc(i.id) + '"><span class="main"><b>' + esc(i.name) + exTag(i) + '</b><small>Läggs till lönen varje månad</small></span><span class="amt">' + kr(i.amount) + '</span></button>').join('') : empty('Lönen räknas ut från dina pass. Lägg bara till sådant som kommer utöver den, till exempel bidrag.'), link('data-add="income"', 'Lägg till'));
+    return h;
+  }
+
+  /* =========================================================
+     HÄLSA
+     ========================================================= */
+  function trackerHtml(b) {
+    return '<div class="bk-row"><div><span class="big md">' + esc(b.page) + '</span><span class="muted"> ' + (b.pages ? 'av ' + esc(b.pages) + ' sidor' : 'sidor') + '</span></div><span class="pill' + (b.status === 'done' ? ' ok' : '') + '">' + esc(C.BSTATUS[b.status] || '') + '</span></div>' +
+      (b.pages ? '<div class="bar"><i style="width:' + C.pct(b.page, b.pages) + '%"></i></div>' : '') +
+      '<div class="small muted">' + (b.lastRead ? 'Senast läst ' + esc(C.fdate(b.lastRead)) : 'Ingen läsning loggad än') + '</div>';
+  }
+  function bookCard(b) {
+    const nn = S.bnotes.filter((n) => n.bookId === b.id).length;
+    return '<section class="card"><button class="bk-open" data-book="' + esc(b.id) + '"><span class="bk-title">' + esc(b.title) + '</span>' + (b.author ? '<small class="muted">' + esc(b.author) + '</small>' : '') + '</button>' +
+      trackerHtml(b) + '<div class="small muted">' + nn + (nn === 1 ? ' anteckning' : ' anteckningar') + '</div>' +
+      '<div class="btns"><button class="btn" data-page="' + esc(b.id) + '">Uppdatera sida</button><button class="btn ghost" data-book="' + esc(b.id) + '">Anteckningar</button></div></section>';
+  }
+  function viewBook(b) {
+    const notes = S.bnotes.filter((n) => n.bookId === b.id).sort((x, y) => ((y.date || '') < (x.date || '') ? -1 : (y.date || '') > (x.date || '') ? 1 : 0));
+    let h = '<section class="card">' + (b.author ? '<div class="muted mb">' + esc(b.author) + '</div>' : '') + trackerHtml(b) +
+      '<div class="btns"><button class="btn" data-page="' + esc(b.id) + '">Uppdatera sida</button><button class="btn ghost" data-add="bnote" data-bk="' + esc(b.id) + '">Ny anteckning</button><button class="btn ghost" data-edit="book:' + esc(b.id) + '">Ändra bok</button></div></section>';
+    h += card('Anteckningar', notes.length ? notes.map((n) => '<button class="row top" data-edit="bnote:' + esc(n.id) + '"><span class="main"><small>' + esc([C.fdate(n.date), n.page ? 'sida ' + n.page : ''].filter(Boolean).join(' · ')) + '</small><span class="note-text">' + esc(n.text) + '</span></span></button>').join('') : empty('Inga anteckningar än. Skriv en tanke medan du läser.'), link('data-add="bnote" data-bk="' + esc(b.id) + '"', 'Lägg till'));
+    return h;
+  }
+  function viewBocker() {
+    const bk = ui.book ? S.books.filter((x) => x.id === ui.book)[0] : null;
+    if (bk) return viewBook(bk);
+    const order = { reading: 0, want: 1, done: 2 };
+    const list = S.books.slice().sort((a, b) => ((order[a.status] || 0) - (order[b.status] || 0)) || (a.title < b.title ? -1 : 1));
+    const groups = [['reading', 'Läser'], ['want', 'Vill läsa'], ['done', 'Klara']];
+    if (!list.length) return card('Mina böcker', empty('Lägg till en bok för att se vilken sida du är på och samla dina anteckningar.', '<button class="btn" data-add="book">Lägg till bok</button>'));
+    let h = '';
+    groups.forEach((g) => { const L = list.filter((b) => (b.status || 'reading') === g[0]); if (L.length) h += '<div class="sec-title out">' + g[1] + ' · ' + L.length + '</div>' + L.map(bookCard).join(''); });
+    const other = list.filter((b) => !order.hasOwnProperty(b.status || 'reading'));
+    if (other.length) h += other.map(bookCard).join('');
+    return h + '<button class="addrow" data-add="book">' + svg('plus') + 'Lägg till bok</button>';
+  }
+  function viewGym() {
+    const mon = monday(new Date()), todayS = todayStr();
+    let days = '', cnt = 0;
+    for (let i = 0; i < 7; i++) {
+      const dd = addDays(mon, i), ds = ymd(dd), did = S.workouts.some((w) => w.date === ds);
+      if (did) cnt++;
+      days += '<div class="day' + (did ? ' did' : '') + (ds === todayS ? ' today' : '') + '"><small>' + WD[i] + '</small><b>' + dd.getDate() + '</b></div>';
+    }
+    const sorted = S.workouts.slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    let since = '';
+    if (sorted.length) { const n = Math.round((parse(todayS) - parse(sorted[0].date)) / 86400000); since = n === 0 ? 'idag' : n === 1 ? 'igår' : n < 0 ? 'snart' : 'för ' + n + ' dagar sedan'; }
+    let h = card('Träning den här veckan', '<div class="days">' + days + '</div><div class="small muted note">' + cnt + ' pass den här veckan.' + (since ? ' Senast tränat ' + since + '.' : '') + '</div>', link('data-add="workout"', 'Logga pass'));
+    h += card('Loggade pass', sorted.length ? sorted.slice(0, 12).map((w) => '<button class="row top" data-edit="workout:' + esc(w.id) + '"><span class="time">' + esc(parse(w.date).toLocaleDateString('sv-SE', { weekday: 'short', day: 'numeric', month: 'short' })) + '</span><span class="main"><b>' + esc(w.what) + '</b>' + (w.note ? '<span class="note-text muted small">' + esc(w.note) + '</span>' : '') + '</span></button>').join('') : empty('Logga dagarna du har tränat och vad du körde.'), link('data-add="workout"', 'Lägg till'));
+    const lifts = S.lifts.slice().sort((a, b) => (a.name < b.name ? -1 : 1));
+    h += card('Övningar och vikter', lifts.length ? lifts.map((l) => {
+      const prev = (l.prev || []).slice(-3).reverse().map((p) => p.w + (p.date ? ' (' + parse(p.date).toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' }) + ')' : '')).join(', ');
+      return '<button class="row" data-edit="lift:' + esc(l.id) + '"><span class="main"><b>' + esc(l.name) + '</b><small>' + (prev ? 'Tidigare: ' + esc(prev) : 'Uppdaterad ' + esc(C.fdate(l.date))) + '</small></span><span class="amt">' + esc(l.w) + '</span></button>';
+    }).join('') : empty('Skriv en rad per övning med senaste vikten, till exempel bänkpress 60 kg x 8. Ändrar du vikten sparas den förra som historik.'), link('data-add="lift"', 'Lägg till'));
+    return h;
+  }
+  function viewSomn() {
+    const c = S.sleep;
+    let h = sleepMini(new Date(), 'Ikväll');
+    let nights = '';
+    for (let j = 0; j < 7; j++) {
+      const nd = addDays(new Date(), j), p = C.sleepPlan(nd);
+      nights += '<div class="row static night"><span class="main"><b>' + (j === 0 ? 'Ikväll' : '<span class="cap">' + esc(nd.toLocaleDateString('sv-SE', { weekday: 'long', day: 'numeric', month: 'short' })) + '</span>') + '</b><small>' + (p.first ? 'Börjar ' + esc(p.first.start) + ' dagen efter' : 'Inget fast dagen efter') + '</small></span><span class="amt">' + p.bed + ' → ' + p.wake + '</span><span class="pill' + (p.short ? ' hi' : '') + '">' + fmtH(p.hrs) + '</span></div>';
+    }
+    h += card('De närmaste sju nätterna', nights);
+    h += card('Sömnrutin', '<div class="grid2"><div class="num"><small>Vanlig väcktid</small><b>' + esc(c.wake) + '</b></div><div class="num"><small>Sömn</small><b>' + esc(c.hours) + ' h</b></div><div class="num"><small>Vakna → på plats</small><b>' + esc(c.prep) + ' min</b></div><div class="num"><small>Får variera</small><b>' + esc(c.range) + ' min</b></div></div><div class="small muted note">Förslaget utgår från din första jobbtid dagen efter.</div>', link('data-edit="sleep:s"', 'Ändra'));
+    return h;
+  }
+
+  /* =========================================================
+     MUSIK
+     ========================================================= */
+  function sparkline(pts) {
+    const W = 300, H = 64, P = 4;
+    const vals = pts.map((p) => +p.followers || 0), mn = Math.min(...vals), mx = Math.max(...vals), rng = mx - mn || 1;
+    const xy = vals.map((v, i) => [P + i * (W - 2 * P) / (vals.length - 1), H - P - (v - mn) / rng * (H - 2 * P)]);
+    const d = xy.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+    const last = xy[xy.length - 1];
+    return '<svg class="spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="Följare över tid, från ' + numFmt(vals[0]) + ' till ' + numFmt(vals[vals.length - 1]) + '"><path d="' + d + ' L' + last[0].toFixed(1) + ' ' + H + ' L' + P + ' ' + H + ' Z" class="spark-fill"/><path d="' + d + '" class="spark-line"/><circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="3.5" class="spark-dot"/></svg>';
+  }
+  function tiktokCard() {
+    const L = TT.latest;
+    if (TT.err && !L) return card('TikTok', empty(esc(TT.err), link('data-act="ttRefresh"', 'Försök igen')));
+    if (!L) return card('TikTok', empty(TT.loading ? 'Hämtar statistik…' : 'Ingen statistik ännu. Den fylls på automatiskt när hämtningen är igång.'));
+    const vids = Array.isArray(L.videos) ? L.videos.slice() : [];
+    const totViews = C.sum(vids, 'views');
+    const upd = L.updatedAt ? new Date(L.updatedAt) : null;
+    const updTxt = upd && !isNaN(upd) ? upd.toLocaleString('sv-SE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+    const live = L.source === 'live';
+    const src = live ? 'live' : (L.source === 'metricool' ? 'Metricool' : (L.source || 'okänd'));
+    let h = '<section class="card tiktok"><div class="card-head"><h2>TikTok' + (L.account ? ' <span class="h-sub">@' + esc(L.account) + '</span>' : '') + '</h2>' + (live ? '<span class="live">Live</span>' : '') + '</div>';
+    h += '<div class="tt-hero"><div><small>Följare</small><b class="big">' + numFmt(L.followers) + '</b></div><div><small>Gilla totalt</small><b class="big">' + numFmt(L.totalLikes) + '</b></div></div>';
+    const daily = TT.daily.filter((d) => d.followers != null);
+    if (daily.length >= 2) {
+      const diff = (+daily[daily.length - 1].followers) - (+daily[0].followers);
+      h += sparkline(daily) + '<div class="small muted">' + (diff >= 0 ? '+' : '−') + numFmt(Math.abs(diff)) + ' följare sedan ' + esc(C.dshort(daily[0].date)) + '</div>';
+    }
+    h += '<div class="small muted tt-upd">Uppdaterad ' + esc(updTxt || 'okänt') + ' · källa ' + esc(src) + (TT.err ? ' · ' + esc(TT.err) : '') + '</div></section>';
+
+    if (vids.length) {
+      const key = ui.ttSort === 'eng' ? 'engagement' : 'views';
+      vids.sort((a, b) => (+b[key] || 0) - (+a[key] || 0));
+      const byEng = vids.slice().sort((a, b) => (+b.engagement || 0) - (+a.engagement || 0))[0];
+      const byViews = vids.slice().sort((a, b) => (+b.views || 0) - (+a.views || 0))[0];
+      const avgEng = vids.reduce((s, v) => s + (+v.engagement || 0), 0) / vids.length;
+      const short = (t) => { t = String(t || 'Video').replace(/#\S+/g, '').trim(); return t.length > 40 ? t.slice(0, 38) + '…' : t; };
+      const insight = 'Mest sedd: ”' + short(byViews.title) + '” (' + numFmt(byViews.views) + '). Högst engagemang: ”' + short(byEng.title) + '” (' + pctFmt(byEng.engagement) + ', snitt ' + pctFmt(avgEng) + ').';
+      let v = '<div class="insight">' + esc(insight) + '</div>';
+      v += '<div class="seg small" style="--n:2"><button data-tt="views" aria-selected="' + (key === 'views') + '">Visningar</button><button data-tt="eng" aria-selected="' + (key === 'engagement') + '">Engagemang</button></div>';
+      v += '<ol class="vids">' + vids.map((x, i) => {
+        const u = safeUrl(x.url), tag = u ? 'a' : 'div';
+        return '<li><' + tag + (u ? ' href="' + esc(u) + '" target="_blank" rel="noopener noreferrer"' : '') + ' class="vid' + (i < 3 ? ' top' : '') + '"><span class="rank">' + (i + 1) + '</span><span class="main"><b>' + esc(x.title || 'Video') + '</b><small>' + esc(x.date ? C.dshort(x.date) : '') + ' · ' + numFmt(x.likes) + ' gilla · ' + numFmt(x.comments) + ' komm. · ' + numFmt(x.shares) + ' delningar</small></span><span class="vstat"><b>' + (key === 'views' ? numFmt(x.views) : pctFmt(x.engagement)) + '</b><small>' + (key === 'views' ? pctFmt(x.engagement) : numFmt(x.views) + ' visn.') + '</small></span></' + tag + '></li>';
+      }).join('') + '</ol>';
+      v += '<div class="small muted note">' + vids.length + ' videor i listan · ' + numFmt(totViews) + ' visningar totalt' + (L.videoCount && L.videoCount !== vids.length ? ' · ' + esc(L.videoCount) + ' videor på kontot' : '') + '.</div>';
+      h += card('Videor', v);
+    }
+    return h;
+  }
+  function viewMusik() {
+    let h = tiktokCard();
+    const rw = C.recWeek();
+    h += card('Sångvideor den här veckan', '<div class="big">' + rw + ' <span class="muted md2">av ' + esc(S.rec.target) + '</span></div><div class="bar"><i style="width:' + C.pct(rw, S.rec.target) + '%"></i></div>' +
+      '<div class="small muted">' + (rw >= S.rec.target ? 'Veckomålet är klart.' : 'Det är ' + esc(Number(S.rec.target) - rw) + ' kvar för att nå veckomålet.') + ' Totalt loggat i appen: ' + S.rec.log.length + '.</div>' +
+      '<div class="btns"><button class="btn" data-rec="1">Spelade in idag</button><button class="btn ghost" data-rec="-1">Ångra senaste</button></div>', link('data-edit="rec:r"', 'Veckomål'));
+    const plans = S.mplans.slice().sort((a, b) => ((a.due || '9999') < (b.due || '9999') ? -1 : 1));
+    h += card('Planer framöver', plans.length ? plans.map((p) => '<button class="row" data-edit="mplan:' + esc(p.id) + '"><span class="main"><b>' + esc(p.title) + '</b><small>' + esc([p.due ? C.fdate(p.due) : 'Ingen tid satt', p.note].filter(Boolean).join(' · ')) + '</small></span></button>').join('') : empty('Vad vill du göra härnäst? Låtar att spela in, samarbeten, spelningar eller konton att växa.'), link('data-add="mplan"', 'Lägg till'));
+    const ach = S.ach.slice().sort((a, b) => ((b.date || '') < (a.date || '') ? -1 : 1));
+    h += '<div id="ach"></div>' + card('Det jag har åstadkommit', ach.length ? ach.map((a) => '<button class="row" data-edit="ach:' + esc(a.id) + '"><span class="star">★</span><span class="main"><b>' + esc(a.title) + '</b><small>' + esc([C.fdate(a.date), a.note].filter(Boolean).join(' · ')) + '</small></span></button>').join('') : empty('Skriv in det du redan har klarat inom musiken, till exempel första videon, en följarsiffra eller en spelning.'), link('data-add="ach"', 'Lägg till'));
+    const rem = C.openTasks().filter((t) => t.tag === 'musik');
+    h += card('Påminnelser om musik', rem.length ? rem.map(taskRow).join('') : empty('Inga påminnelser om musik just nu.'), link('data-add="remind" data-tag="musik"', 'Lägg till'));
+    const goals = S.goals.filter((g) => g.area === 'musik');
+    h += card('Mål inom musik', goals.length ? goals.map(goalRow).join('') : empty('Sätt ett mål med ett mått, till exempel antal följare eller antal publicerade videor.'), link('data-add="goal" data-area="musik"', 'Lägg till'));
+    return h;
+  }
+
+  /* =========================================================
+     MÅL
+     ========================================================= */
+  function viewTasks(kind) {
+    const open = C.openTasks(kind), done = S.tasks.filter((t) => t.done && t.kind === kind);
+    const today = todayStr();
+    const late = open.filter((t) => t.due && t.due < today), tod = open.filter((t) => t.due === today), later = open.filter((t) => t.due && t.due > today), nodate = open.filter((t) => !t.due);
+    let h = '';
+    const grp = (title, arr) => (arr.length ? '<div class="sec-title">' + title + ' · ' + arr.length + '</div>' + arr.map(taskRow).join('') : '');
+    const body = grp('Försenat', late) + grp('Idag', tod) + grp('Kommande', later) + grp('Utan datum', nodate);
+    h += card(kind === 'remind' ? 'Påminnelser' : 'Att göra', body || empty(kind === 'remind' ? 'Inga påminnelser. Lägg till något du inte vill glömma.' : 'Listan är tom.'), link('data-add="' + kind + '"', 'Lägg till'));
+    if (done.length) h += card('Klart (' + done.length + ')', done.slice(-5).reverse().map(taskRow).join(''), link('data-act="clearDone" data-kind="' + kind + '"', 'Rensa klara'), 'quiet');
+    return h;
+  }
+  function viewGoals() {
+    const B = S.buffer;
+    let h = '';
+    if (B.target > 0) h += '<button class="card tapcard" data-go="ke:ekonomi"><span class="card-head"><h2>Buffert</h2>' + svg('chev', 'chev') + '</span><span><b class="big md">' + kr(B.saved) + '</b> <span class="muted">av ' + kr(B.target) + '</span></span><span class="bar"><i style="width:' + C.pct(B.saved, B.target) + '%"></i></span></button>';
+    h += card('Mina mål', S.goals.length ? S.goals.map(goalRow).join('') : empty('Lägg till ett mål med ett mått, till exempel antal videor, sparade kronor eller träningspass.'), link('data-add="goal"', 'Lägg till'));
+    h += '<div class="linklist"><button class="row" data-go="musik:ach"><span class="star">★</span><span class="main"><b>Det jag har åstadkommit</b><small>' + S.ach.length + ' prestationer</small></span>' + svg('chev', 'chev') + '</button></div>';
+    return h;
+  }
+
+  /* =========================================================
+     RENDER
+     ========================================================= */
+  function header() {
+    const t = ui.tab;
+    let left, right = '';
+    const plus = '<button class="hbtn" data-act="plus" aria-label="Lägg till">' + svg('plus') + '</button>';
+    if (t === 'hem') {
+      left = '<div class="eyebrow cap">' + esc(longDate(new Date())) + '</div><h1>' + greet() + ', Adam</h1>';
+      right = plus + '<button class="hbtn" data-act="settings" aria-label="Inställningar">' + svg('gear') + '</button>';
+    } else if (t === 'ke' && ui.keSub) {
+      left = '<button class="back" data-sub="">' + svg('back') + 'Karriär</button><h1>' + (ui.keSub === 'arb' ? 'Arbetsgivare' : 'Statistik') + '</h1>';
+    } else if (t === 'halsa' && ui.halsaSeg === 'bocker' && ui.book) {
+      const bk = S.books.filter((x) => x.id === ui.book)[0];
+      left = '<button class="back" data-book="">' + svg('back') + 'Böcker</button><h1>' + esc(bk ? bk.title : 'Bok') + '</h1>';
+    } else {
+      left = '<h1>' + TITLES[t] + '</h1>';
+      right = plus + (t === 'ke' ? '<button class="hbtn" data-act="kemenu" aria-label="Mer">' + svg('more') + '</button>' : '');
+    }
+    return '<div class="hl">' + left + '</div><div class="hr">' + right + '</div>';
+  }
+  function body() {
+    const t = ui.tab;
+    if (t === 'hem') return ui.hemSeg === 'vecka' ? viewHemVecka() : viewHemIdag();
+    if (t === 'ke') {
+      if (ui.keSub === 'arb') return viewKeArb();
+      if (ui.keSub === 'stat') return viewKeStat();
+      return ({ oversikt: viewKeOversikt, jobb: viewKeJobb, ans: viewKeAns, ekonomi: viewKeEkonomi }[ui.keSeg] || viewKeOversikt)();
+    }
+    if (t === 'halsa') return ({ bocker: viewBocker, gym: viewGym, somn: viewSomn }[ui.halsaSeg] || viewBocker)();
+    if (t === 'musik') return viewMusik();
+    if (t === 'mal') return ui.malSeg === 'mal' ? viewGoals() : viewTasks(ui.malSeg === 'todo' ? 'todo' : 'remind');
+    return '';
+  }
+  let appVisible = false;
+  function render() {
+    if (!appVisible || !S) return;
+    $('#hdr').innerHTML = header();
+    const sub = (ui.tab === 'ke' && ui.keSub) || (ui.tab === 'halsa' && ui.book && ui.halsaSeg === 'bocker');
+    $('#segs').innerHTML = sub ? '' : segHtml(ui.tab);
+    $('#view').innerHTML = body();
+    Array.prototype.forEach.call(document.querySelectorAll('#tabbar [data-tab]'), (b) => { if (b.dataset.tab === ui.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    setStatus(statusKind);
+  }
+  function buildNav() {
+    $('#tabbar').innerHTML = '<div class="tabs-in">' + TABS.map((x) => '<button data-tab="' + x[0] + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + x[2] + '</svg><span>' + x[1] + '</span></button>').join('') + '</div>';
+  }
+
+  /* ---------- navigering (hash) ---------- */
+  function go(tab, seg) {
+    if (tab === 'ke') { ui.keSub = ''; if (seg) ui.keSeg = seg; }
+    if (tab === 'halsa' && seg) ui.halsaSeg = seg;
+    if (tab === 'mal' && seg) ui.malSeg = seg;
+    if (tab === 'hem' && seg) ui.hemSeg = seg;
+    saveUi();
+    if (location.hash !== '#' + tab) { location.hash = tab; } else { applyHash(true); }
+  }
+  function applyHash(force) {
+    const h = (location.hash || '').replace('#', '');
+    if (h.indexOf('=') >= 0) return; // token från inloggningslänk, hanteras av supabase-js
+    const prev = ui.tab;
+    ui.tab = TITLES[h] ? h : 'hem';
+    if (ui.tab === 'musik' && (prev !== 'musik' || force)) refreshTikTok();
+    render();
+    if (prev !== ui.tab || force) window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', () => applyHash(false));
+
+  /* =========================================================
+     FORMULÄR (bottenark) – samma typer och fält som gamla appen
+     ========================================================= */
+  const TYPES = {
+    event: { coll: 'events', label: 'Händelse', fields: [
+      { k: 'title', l: 'Vad', t: 'text', req: 1, ph: 'Till exempel Jysk, kvällspass' },
+      { k: 'date', l: 'Datum', t: 'date', half: 1 }, { k: 'cat', l: 'Typ', t: 'select', o: C.CAT_OPTS, half: 1 },
+      { k: 'start', l: 'Start', t: 'time', half: 1 }, { k: 'end', l: 'Slut', t: 'time', half: 1 },
+      { k: 'place', l: 'Plats', t: 'text', half: 1 }, { k: 'brk', l: 'Rast (min)', t: 'number', half: 1 },
+      { k: 'weekly', l: 'Upprepas varje vecka', t: 'check' }],
+      def: () => ({ title: '', date: ui.day, start: '', end: '', cat: 'jysk', place: '', brk: 0, weekly: false }) },
+    todo: { coll: 'tasks', label: 'Att göra', fields: [
+      { k: 'title', l: 'Vad', t: 'text', req: 1 }, { k: 'due', l: 'Senast (valfritt)', t: 'date', half: 1 }, { k: 'prio', l: 'Prioritet', t: 'select', o: C.PRIO, num: 1, half: 1 },
+      { k: 'tag', l: 'Område', t: 'select', o: C.AREAS }, { k: 'note', l: 'Anteckning', t: 'text' }],
+      def: () => ({ kind: 'todo', title: '', due: '', time: '', prio: 2, note: '', tag: '' }) },
+    remind: { coll: 'tasks', label: 'Påminnelse', fields: [
+      { k: 'title', l: 'Påminn mig om', t: 'text', req: 1 }, { k: 'due', l: 'Datum (valfritt)', t: 'date', half: 1 }, { k: 'time', l: 'Klockan (valfritt)', t: 'time', half: 1 },
+      { k: 'prio', l: 'Prioritet', t: 'select', o: C.PRIO, num: 1, half: 1 }, { k: 'tag', l: 'Område', t: 'select', o: C.AREAS, half: 1 }],
+      def: () => ({ kind: 'remind', title: '', due: '', time: '', prio: 2, note: '', tag: '' }) },
+    income: { coll: 'income', label: 'Övrig inkomst', fields: [
+      { k: 'name', l: 'Namn', t: 'text', req: 1 }, { k: 'amount', l: 'Belopp per månad (kr)', t: 'number', half: 1 }, { k: 'day', l: 'Dag i månaden', t: 'number', half: 1 }],
+      def: () => ({ name: '', amount: '', day: '' }) },
+    fixed: { coll: 'fixed', label: 'Utgift', fields: [
+      { k: 'name', l: 'Namn', t: 'text', req: 1 }, { k: 'amount', l: 'Belopp per månad (kr)', t: 'number', half: 1 }, { k: 'day', l: 'Dras dag', t: 'number', half: 1 },
+      { k: 'group', l: 'Typ', t: 'select', o: C.GROUPS.map((g) => [g, g]) },
+      { k: 'from', l: 'Börjar dras (valfritt)', t: 'date' }],
+      def: () => ({ name: '', amount: '', day: '', group: 'Abonnemang', from: '' }) },
+    wish: { coll: 'wishes', label: 'Önskan', fields: [
+      { k: 'name', l: 'Vad vill du köpa eller göra', t: 'text', req: 1 }, { k: 'cost', l: 'Kostnad (kr)', t: 'number', half: 1 }, { k: 'prio', l: 'Prioritet', t: 'select', o: [['1', 'Först'], ['2', 'Sen'], ['3', 'Kanske']], num: 1, half: 1 },
+      { k: 'why', l: 'Vad ger det dig? Är det värt det?', t: 'text' }],
+      def: () => ({ name: '', cost: '', prio: 2, why: '' }) },
+    goal: { coll: 'goals', label: 'Mål', fields: [
+      { k: 'title', l: 'Mål', t: 'text', req: 1 }, { k: 'current', l: 'Hittills', t: 'number', half: 1 }, { k: 'target', l: 'Mål', t: 'number', half: 1 },
+      { k: 'unit', l: 'Enhet', t: 'text', ph: 'videor, kr, pass', half: 1 }, { k: 'area', l: 'Område', t: 'select', o: C.AREAS, half: 1 }],
+      def: () => ({ title: '', current: 0, target: 10, unit: '', area: '' }) },
+    ach: { coll: 'ach', label: 'Prestation', fields: [
+      { k: 'title', l: 'Vad har du åstadkommit', t: 'text', req: 1 }, { k: 'date', l: 'När', t: 'date' }, { k: 'note', l: 'Anteckning', t: 'text' }],
+      def: () => ({ title: '', date: todayStr(), note: '' }) },
+    mplan: { coll: 'mplans', label: 'Plan', fields: [
+      { k: 'title', l: 'Vad vill du göra', t: 'text', req: 1 }, { k: 'due', l: 'Ungefär när', t: 'date' }, { k: 'note', l: 'Anteckning', t: 'text' }],
+      def: () => ({ title: '', due: '', note: '' }) },
+    book: { coll: 'books', label: 'Bok', fields: [
+      { k: 'title', l: 'Titel', t: 'text', req: 1 }, { k: 'author', l: 'Författare', t: 'text' },
+      { k: 'status', l: 'Status', t: 'select', o: [['reading', 'Läser'], ['want', 'Vill läsa'], ['done', 'Klar']] },
+      { k: 'page', l: 'Jag är på sida', t: 'number', half: 1 }, { k: 'pages', l: 'Antal sidor', t: 'number', half: 1 }],
+      def: () => ({ title: '', author: '', status: 'reading', page: 0, pages: 0, lastRead: '' }) },
+    pageup: { coll: 'books', label: 'Sida', title: 'Uppdatera sida', nodel: true, fields: [{ k: 'page', l: 'Jag är på sida', t: 'number' }] },
+    bnote: { coll: 'bnotes', label: 'Anteckning', fields: [
+      { k: 'text', l: 'Anteckning', t: 'textarea', req: 1 }, { k: 'page', l: 'Sida', t: 'number', half: 1 }, { k: 'date', l: 'Datum', t: 'date', half: 1 }],
+      def: () => ({ bookId: '', date: todayStr(), page: 0, text: '' }) },
+    workout: { coll: 'workouts', label: 'Träningspass', fields: [
+      { k: 'date', l: 'Dag', t: 'date' }, { k: 'what', l: 'Vad tränade du', t: 'text', req: 1, ph: 'Till exempel ben, rygg, löpning' }, { k: 'note', l: 'Anteckning', t: 'textarea' }],
+      def: () => ({ date: todayStr(), what: '', note: '' }) },
+    lift: { coll: 'lifts', label: 'Övning', fields: [
+      { k: 'name', l: 'Övning', t: 'text', req: 1, ph: 'Till exempel bänkpress' }, { k: 'w', l: 'Senaste vikt', t: 'text', req: 1, ph: '60 kg x 8' }],
+      def: () => ({ name: '', w: '', date: todayStr(), prev: [] }) },
+    sleep: { single: 'sleep', label: 'Sömnrutin', fields: [
+      { k: 'wake', l: 'Vanlig väcktid', t: 'time', half: 1 }, { k: 'hours', l: 'Timmar sömn', t: 'number', half: 1 },
+      { k: 'prep', l: 'Minuter från vakna till på plats', t: 'number', half: 1 }, { k: 'range', l: 'Tiden får variera (min)', t: 'number', half: 1 }] },
+    buffer: { single: 'buffer', label: 'Buffert och investeringar', fields: [
+      { k: 'target', l: 'Buffertmål (kr)', t: 'number' }, { k: 'saved', l: 'Buffert sparad hittills (kr)', t: 'number', half: 1 }, { k: 'invested', l: 'Investerat hittills (kr)', t: 'number', half: 1 }] },
+    pay: { single: 'pay', label: 'Lönuppgifter', fields: [
+      { k: 'jRate', l: 'Jysk timlön (kr)', t: 'number', half: 1 }, { k: 'jOb', l: 'OB-tillägg Jysk (%)', t: 'number', half: 1 },
+      { k: 'mRate', l: 'Medley timlön (kr)', t: 'number', half: 1 }, { k: 'tax', l: 'Skatt (%)', t: 'number', half: 1 },
+      { k: 'vac', l: 'Semesterersättning (%)', t: 'number', half: 1 },
+      { k: 'brkPaid', l: 'Rasten är betald tid', t: 'check' }] },
+    payin: { coll: 'payins', label: 'Lön som betalas ut', fields: [
+      { k: 'month', l: 'Månad', t: 'month', half: 1 }, { k: 'amount', l: 'Belopp efter skatt (kr)', t: 'number', half: 1 }],
+      def: () => ({ month: ui.month, amount: 0 }) },
+    split: { single: 'split', label: 'Fördelning', fields: [
+      { k: 'b1', l: 'Buffert (%) tills målet är nått', t: 'number', half: 1 }, { k: 'l1', l: 'Vardag (%) tills målet är nått', t: 'number', half: 1 },
+      { k: 'i1', l: 'Investera (%) tills målet är nått', t: 'number' },
+      { k: 'b2', l: 'Buffert (%) efter målet', t: 'number', half: 1 }, { k: 'l2', l: 'Vardag (%) efter målet', t: 'number', half: 1 },
+      { k: 'i2', l: 'Investera (%) efter målet', t: 'number' }] },
+    rec: { single: 'rec', label: 'Veckomål för inspelning', fields: [{ k: 'target', l: 'Antal sångvideor per vecka', t: 'number' }] }
+  };
+  const ADD_ORDER = ['event', 'todo', 'remind', 'income', 'fixed', 'wish', 'goal'];
+
+  let sheetState = null, delArmed = false, submitArmed = false, approveArmed = false, lastFocus = null;
+  function fieldHtml(f, v) {
+    const id = 'f_' + f.k, val = v == null ? '' : v, cls = 'field' + (f.half ? ' half' : '') + (f.t === 'check' ? ' check-f' : '');
+    if (f.t === 'check') return '<div class="' + cls + '"><input type="checkbox" id="' + id + '"' + (val ? ' checked' : '') + '><label for="' + id + '">' + esc(f.l) + '</label></div>';
+    let inner;
+    if (f.t === 'select') inner = '<select id="' + id + '">' + f.o.map((o) => '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(val) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
+    else if (f.t === 'textarea') inner = '<textarea id="' + id + '" rows="5">' + esc(val) + '</textarea>';
+    // tal som text + decimaltangentbord: svenskt kommatecken (149,5) fungerar, vilket type=number inte klarar i Safari
+    else if (f.t === 'number') inner = '<input id="' + id + '" type="text" inputmode="decimal" autocomplete="off" data-num="1" value="' + esc(val) + '"' + (f.ph ? ' placeholder="' + esc(f.ph) + '"' : '') + '>';
+    // datum som inte är ÅÅÅÅ-MM-DD (t.ex. "2026-12-09T10:00" eller fritext) visas som text så att värdet inte försvinner
+    else if (f.t === 'date' && String(val) !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(String(val))) inner = '<input id="' + id + '" type="text" value="' + esc(val) + '">';
+    else inner = '<input id="' + id + '" type="' + f.t + '" value="' + esc(val) + '"' + (f.ph ? ' placeholder="' + esc(f.ph) + '"' : '') + '>';
+    return '<div class="' + cls + '"><label for="' + id + '">' + esc(f.l) + '</label>' + inner + '</div>';
+  }
+  function showSheet(html, label) {
+    lastFocus = document.activeElement;
+    const sh = $('#sheet');
+    sh.innerHTML = '<div class="grab" aria-hidden="true"></div>' + html;
+    sh.setAttribute('aria-label', label || 'Formulär');
+    sh.scrollTop = 0;
+    $('#overlay').hidden = false;
+    requestAnimationFrame(() => $('#overlay').classList.add('open'));
+    document.body.classList.add('noscroll');
+  }
+  const sheetHead = (title) => '<div class="sheet-head"><h3>' + esc(title) + '</h3><button class="hbtn" data-close="1" aria-label="Stäng">' + svg('close') + '</button></div>';
+  const formBtns = (del, closeTxt) => '<div class="formbtns"><button class="btn" type="submit">Spara</button><button class="btn ghost" type="button" data-close="1">' + (closeTxt || 'Avbryt') + '</button></div>' + (del ? '<button class="btn danger wide" type="button" data-del="1">Ta bort</button>' : '');
+  function openSheet(type, id, preset) {
+    const T = TYPES[type]; if (!T) return;
+    let vals; const isNew = !id;
+    if (T.single) vals = S[T.single];
+    else if (id) { vals = S[T.coll].filter((x) => x.id === id)[0]; if (!vals) return; }
+    else vals = Object.assign(T.def(), preset || {});
+    sheetState = { type, id, preset: preset || {} };
+    delArmed = false;
+    let chips = '';
+    if (isNew && !T.single && ADD_ORDER.indexOf(type) >= 0) chips = '<div class="chips scroll">' + ADD_ORDER.map((k) => '<button type="button" class="chip" data-type="' + k + '" aria-pressed="' + (k === type) + '">' + TYPES[k].label + '</button>').join('') + '</div>';
+    showSheet(sheetHead(T.title || ((isNew && !T.single ? 'Lägg till' : 'Ändra') + ' ' + T.label.toLowerCase())) + chips +
+      '<form id="sheetForm" class="form" novalidate>' + T.fields.map((f) => fieldHtml(f, vals[f.k])).join('') + formBtns(!isNew && !T.single && !T.nodel) + '</form>', T.label);
+    const first = $('#sheet input[type=text]'); if (first && isNew && window.matchMedia('(pointer:fine)').matches) setTimeout(() => { try { first.focus(); } catch (e) { /* */ } }, 80);
+  }
+  function closeSheet() {
+    const ov = $('#overlay');
+    ov.classList.remove('open');
+    document.body.classList.remove('noscroll');
+    sheetState = null; submitArmed = false;
+    const done = () => { if (!ov.classList.contains('open')) { ov.hidden = true; $('#sheet').innerHTML = ''; } };
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) done(); else setTimeout(done, 220);
+    if (lastFocus && lastFocus.focus && document.body.contains(lastFocus)) { try { lastFocus.focus({ preventScroll: true }); } catch (e) { /* */ } }
+  }
+  function submitSheet() {
+    const st = sheetState, T = TYPES[st.type], out = {};
+    let ok = true;
+    T.fields.forEach((f) => {
+      const el = $('#f_' + f.k); let v;
+      if (f.t === 'check') v = el.checked;
+      else { v = el.value.trim(); if (f.t === 'number') v = v === '' ? 0 : (Number(v.replace(',', '.')) || 0); else if (f.num) v = Number(v); }
+      if (f.req && !v) { ok = false; el.classList.add('invalid'); el.focus(); }
+      out[f.k] = v;
+    });
+    if (!ok) return;
+    if (T.single) Object.assign(S[T.single], out);
+    else if (st.id) {
+      const i = S[T.coll].findIndex((x) => x.id === st.id);
+      if (i >= 0) {
+        const old = S[T.coll][i], extra = { ex: 0, src: '' };
+        if (st.type === 'lift' && String(out.w) !== String(old.w)) { extra.prev = (old.prev || []).concat([{ w: old.w, date: old.date }]).slice(-20); extra.date = todayStr(); }
+        if ((st.type === 'pageup' || st.type === 'book') && +out.page !== +old.page) extra.lastRead = todayStr();
+        S[T.coll][i] = Object.assign({}, old, out, extra);
+      }
+    } else {
+      const item = Object.assign(T.def(), out, { id: uid() });
+      Object.keys(st.preset || {}).forEach((k) => { if (!(k in out)) item[k] = st.preset[k]; });
+      S[T.coll].push(item);
+    }
+    closeSheet(); save(); render(); toast('Sparat');
+  }
+
+  /* ---------- karriär: jobbdetalj, godkännande, inskickad ---------- */
+  function sheetMsg(t) { const s = $('#sheet'); if (s) { const d = document.createElement('div'); d.className = 'banner err'; d.textContent = t; const head = s.querySelector('.sheet-head'); s.insertBefore(d, head ? head.nextSibling : s.firstChild); } }
+  /* historik slås ihop append-only från det färska dokumentet (dubbletter på at+status+note tas bort) */
+  function mergeHistory(fresh, added) {
+    const out = (fresh || []).slice(), key = (x) => (x.at || '') + '|' + (x.status || '') + '|' + (x.note || '');
+    const seen = new Set(out.map(key));
+    (added || []).forEach((x) => { if (!seen.has(key(x))) { seen.add(key(x)); out.push(x); } });
+    return out;
+  }
+  /* fields: bara de fält som faktiskt ändrats; addHist: nya historikrader; fn(cur) kan sätta villkor på det färska dokumentet */
+  async function writeJob(id, fields, addHist, keepOpen, fn) {
+    setStatus('saving');
+    try {
+      const r = await Store.update('career/jobs/' + id, (cur) => {
+        const extra = fn ? fn(cur) : {};
+        const next = Object.assign({}, cur, fields, extra);
+        next.history = mergeHistory(cur.history, addHist);
+        delete next._id;
+        return next;
+      });
+      const next = r.data;
+      applyCareerDoc('career/jobs/' + id, next);
+      setStatus(ls.get(DIRTY) === '1' ? 'saving' : 'saved');
+      if (keepOpen) openJob(id); else closeSheet();
+      render();
+      return true;
+    } catch (e) { setStatus('error'); sheetMsg('Kunde inte spara (' + ((e && (e.code || e.message)) || 'okänt fel') + '). Försök igen.'); return false; }
+  }
+  function openJob(id) {
+    const j = jobById(id); if (!j) return;
+    const keepScroll = sheetState && sheetState.type === 'job' && sheetState.id === id ? $('#sheet').scrollTop : 0;
+    sheetState = { type: 'job', id }; delArmed = false; submitArmed = false; approveArmed = false;
+    const u = safeUrl(j.url), sc = j.score || {}, rq = j.requirements || {}, st = j.status || 'discovered';
+    const info = [['Arbetsgivare', j.employer], ['Ort', [j.city, j.municipality !== j.city ? j.municipality : ''].filter(Boolean).join(', ')], ['Kategori', C.CCAT[j.category]], ['Anställning', [j.employmentType, j.extent].filter(Boolean).join(', ')], ['Publicerad', j.published], ['Sista ansökningsdag', j.deadline], ['Källa', j.source], ['Senast kontrollerad', j.lastVerified ? C.dshort(j.lastVerified) : ''], ['Annonsen', j.active === false ? 'Borttagen eller utgången' : (j.active ? 'Aktiv' : '')]];
+    let h = sheetHead(j.title || 'Jobb');
+    h += '<div class="pills left mb"><span class="pill st-' + esc(st) + '">' + esc(C.JSTATL[st] || 'Hittad') + '</span><span class="pill ' + (C.PRIOC[j.priority] || '') + '">' + esc(C.PRIOL[j.priority] || 'Ej bedömd') + '</span>' + (typeof sc.total === 'number' ? '<span class="pill">' + esc(sc.total) + '/100</span>' : '') + '</div>';
+    if (j.test) h += '<div class="banner"><span>Testpost från integrationstestet. Räknas inte i statistiken.</span></div>';
+
+    // godkännandeflödet – högst upp när det är aktuellt
+    let act = '';
+    // godkänn erbjuds bara när ansökan väntar på godkännande, och kräver två tryck
+    const canApprove = st === 'awaiting_approval' && !j.approvedAt && !j.submittedAt && j.priority !== 'not_eligible';
+    if (canApprove) act += '<button class="btn" type="button" data-cact="approve">Godkänn ansökan</button>';
+    if (!j.submittedAt) act += '<button class="btn ghost" type="button" data-cact="submit">Markera som inskickad</button>';
+    if (act || j.approvedAt || j.submittedAt) {
+      let lead;
+      const dd = (x) => esc(C.dshort(x).replace(/\.$/, ''));
+      if (j.submittedAt) lead = 'Inskickad ' + dd(j.submittedAt) + '.';
+      else if (j.approvedAt) lead = 'Godkänd av dig ' + dd(j.approvedAt) + '. Skicka ansökan själv och markera den sedan som inskickad.';
+      else if (st === 'awaiting_approval') lead = 'Läs brevet och CV-versionen nedan. Inget skickas utan ditt godkännande.';
+      else lead = 'Godkänn betyder att ansökan får förberedas och skickas. Inskickad markerar du först när den faktiskt är skickad.';
+      h += '<div class="approve' + (st === 'awaiting_approval' ? ' wait' : '') + '"><p>' + lead + '</p>' + (act ? '<div class="btns">' + act + '</div>' : '') + '</div>';
+    }
+    h += '<div class="kv">' + info.filter((x) => x[1]).map((x) => '<div><small>' + esc(x[0]) + '</small><b>' + esc(x[1]) + '</b></div>').join('') + '</div>';
+    const btns = [];
+    if (u) btns.push('<a class="btn ghost" href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">Öppna annonsen ' + svg('ext') + '</a>');
+    if (j.employerId && CAR.emps.some((e) => e._id === j.employerId)) btns.push('<button class="btn ghost" type="button" data-emp="' + esc(j.employerId) + '">Om arbetsgivaren</button>');
+    if (btns.length) h += '<div class="btns">' + btns.join('') + '</div>';
+    if (j.summary) h += '<p class="body-text">' + esc(j.summary) + '</p>';
+    if (j.notes) h += '<div class="sec-title">Anteckningar</div><p class="body-text pre">' + linkify(j.notes) + '</p>';
+    if (j.cvVersion || j.coverLetter) h += '<div class="kv">' + (j.cvVersion ? '<div><small>CV-version</small><b>' + esc(j.cvVersion) + '</b></div>' : '') + (j.coverLetter ? '<div><small>Personligt brev</small><b>' + esc(j.coverLetter) + '</b></div>' : '') + '</div>';
+    if (j.letterDraft) h += '<details class="letter"' + (st === 'awaiting_approval' ? ' open' : '') + '><summary>Utkast till personligt brev</summary><div class="letter-text">' + esc(j.letterDraft) + '</div><div class="btns"><button class="btn ghost" type="button" data-cact="copyletter">Kopiera brevet</button></div><div class="small muted">Läs igenom och ändra innan du skickar.</div></details>';
+    if (typeof sc.total === 'number') {
+      h += '<div class="sec-title">Bedömning: ' + esc(sc.total) + '/100 · ' + esc(C.PRIOL[j.priority] || '') + '</div>';
+      h += [['Relevans', sc.relevance, 30], ['Behörighet utan examen', sc.eligibility, 25], ['Långsiktigt värde', sc.longTerm, 20], ['Kompetens och nätverk', sc.skills, 15], ['Geografi', sc.geo, 10]].map((r) => '<div class="scorebar"><span>' + r[0] + '</span><span class="bar"><i style="width:' + C.pct(+r[1] || 0, r[2]) + '%"></i></span><span class="tnum">' + esc(r[1] == null ? '–' : r[1]) + ' / ' + r[2] + '</span></div>').join('');
+      if (j.scoreNote) h += '<p class="small muted">' + esc(j.scoreNote) + '</p>';
+    }
+    const lst = (t, a) => (a && a.length ? '<div class="sec-title">' + t + '</div><ul class="list">' + a.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '');
+    h += lst('Krav i annonsen', rq.mustHave) + lst('Det som saknas', rq.missing);
+    h += '<details class="follow"><summary>Uppföljning och status</summary><form id="jobForm" class="form" novalidate>' +
+      // Godkänd och Inskickad går bara att nå via knapparna ovan (två tryck)
+      fieldHtml({ k: 'status', l: 'Status', t: 'select', o: C.JSTAT.filter((x) => (x[0] !== 'approved' && x[0] !== 'submitted') || x[0] === st) }, st) +
+      fieldHtml({ k: 'cvVersion', l: 'CV-version', t: 'text', half: 1 }, j.cvVersion) + fieldHtml({ k: 'coverLetter', l: 'Personligt brev', t: 'text', half: 1 }, j.coverLetter) +
+      fieldHtml({ k: 'contact', l: 'Kontaktperson', t: 'text' }, j.contact) +
+      fieldHtml({ k: 'responseAt', l: 'Svar från arbetsgivaren', t: 'date', half: 1 }, j.responseAt) + fieldHtml({ k: 'interviewAt', l: 'Intervjudatum', t: 'date', half: 1 }, j.interviewAt) +
+      fieldHtml({ k: 'followUpAt', l: 'Följ upp', t: 'date', half: 1 }, j.followUpAt) + fieldHtml({ k: 'outcome', l: 'Utfall', t: 'text', half: 1 }, j.outcome) +
+      fieldHtml({ k: 'response', l: 'Vad arbetsgivaren svarade', t: 'text' }, j.response) + fieldHtml({ k: 'rejectionReason', l: 'Skäl till avslag, om känt', t: 'text' }, j.rejectionReason) +
+      fieldHtml({ k: 'notes', l: 'Anteckningar', t: 'textarea' }, j.notes) + formBtns(false, 'Stäng') + '</form></details>';
+    const hist = (j.history || []).slice().reverse().slice(0, 12);
+    if (hist.length) h += '<div class="sec-title">Historik</div><ol class="hist">' + hist.map((x) => '<li><span class="muted">' + esc(C.dshort(x.at)) + ' · ' + esc(x.by === 'adam' ? 'du' : (x.by || '')) + '</span> ' + esc([C.JSTATL[x.status], x.note].filter(Boolean).join(': ')) + '</li>').join('') + '</ol>';
+    if ($('#overlay').hidden) showSheet(h, 'Jobb'); else { $('#sheet').innerHTML = '<div class="grab" aria-hidden="true"></div>' + h; $('#sheet').scrollTop = keepScroll; }
+  }
+  function saveJob() {
+    const j = jobById(sheetState.id); if (!j) return;
+    const out = {}, now = new Date().toISOString(), today = todayStr(), hist = [];
+    // skriv bara tillbaka fält som faktiskt ändrats
+    ['status', 'cvVersion', 'coverLetter', 'contact', 'interviewAt', 'followUpAt', 'responseAt', 'response', 'rejectionReason', 'outcome', 'notes'].forEach((k) => {
+      const el = $('#f_' + k); if (!el) return;
+      const orig = k === 'status' ? (j.status || 'discovered') : (j[k] == null ? '' : String(j[k]));
+      if (el.value.trim() !== orig.trim()) out[k] = el.value.trim();
+    });
+    if (out.status === 'approved' || out.status === 'submitted') delete out.status; // bara via knapparna
+    if ('status' in out) {
+      hist.push({ at: now, by: 'adam', status: out.status, note: 'Status ändrad i appen' });
+      if (!j.reviewedAt) out.reviewedAt = today;
+    }
+    if (out.responseAt && !j.responseAt) hist.push({ at: now, by: 'adam', note: 'Svar från arbetsgivaren registrerat' });
+    if (!Object.keys(out).length) { closeSheet(); return; }
+    out.updatedAt = now;
+    writeJob(j._id, out, hist).then((ok) => { if (ok) toast('Sparat'); });
+  }
+  async function careerAction(a, el) {
+    const today = todayStr(), now = new Date().toISOString();
+    const j = sheetState && sheetState.type === 'job' ? jobById(sheetState.id) : null;
+    if (!j) return;
+    if (a === 'copyletter') {
+      const fail = () => { el.textContent = 'Kunde inte kopiera. Markera texten i stället.'; };
+      try { navigator.clipboard.writeText(j.letterDraft || '').then(() => { el.textContent = 'Kopierat'; }, fail); } catch (e) { fail(); }
+      return;
+    }
+    if (a === 'approve') {
+      if (!approveArmed) { approveArmed = true; el.textContent = 'Tryck igen: jag godkänner'; el.classList.add('armed'); return; }
+      approveArmed = false;
+      const ok = await writeJob(j._id, { status: 'approved', approvedAt: today, updatedAt: now }, [{ at: now, by: 'adam', status: 'approved', note: 'Ansökan godkänd av Adam' }], true,
+        (cur) => ({ reviewedAt: cur.reviewedAt || today, approvedAt: cur.approvedAt || today }));
+      if (ok) toast('Godkänd. Du skickar själv.');
+    } else if (a === 'submit') {
+      if (!submitArmed) { submitArmed = true; el.textContent = 'Tryck igen: ansökan är skickad'; el.classList.add('armed'); return; }
+      submitArmed = false;
+      const ok = await writeJob(j._id, { status: 'submitted', submittedAt: today, updatedAt: now }, [{ at: now, by: 'adam', status: 'submitted', note: 'Markerad som inskickad av Adam' }], true,
+        (cur) => ({ reviewedAt: cur.reviewedAt || today, submittedAt: cur.submittedAt || today }));
+      if (ok) toast('Markerad som inskickad');
+    }
+  }
+  function openJobAdd() {
+    sheetState = { type: 'jobadd' }; submitArmed = false;
+    showSheet(sheetHead('Lägg till jobb') + '<form id="jobAddForm" class="form" novalidate>' +
+      fieldHtml({ k: 'title', l: 'Jobbtitel', t: 'text' }, '') + fieldHtml({ k: 'employer', l: 'Arbetsgivare', t: 'text', half: 1 }, '') + fieldHtml({ k: 'city', l: 'Ort', t: 'text', half: 1 }, '') +
+      fieldHtml({ k: 'url', l: 'Länk till annonsen (https)', t: 'text' }, '') + fieldHtml({ k: 'deadline', l: 'Sista ansökningsdag', t: 'date', half: 1 }, '') + fieldHtml({ k: 'category', l: 'Kategori', t: 'select', o: C.CCATS, half: 1 }, 'redovisning') +
+      formBtns(false) + '</form>', 'Lägg till jobb');
+  }
+  async function addJob() {
+    const v = (k) => { const el = $('#f_' + k); return el ? el.value.trim() : ''; };
+    if (!v('title')) { $('#f_title').classList.add('invalid'); $('#f_title').focus(); return; }
+    const id = 'man-' + Date.now().toString(36), now = new Date().toISOString(), today = todayStr();
+    const doc = { schema: 1, id, title: v('title'), employer: v('employer'), city: v('city'), url: safeUrl(v('url')), deadline: v('deadline'), category: v('category'), source: 'Manuellt tillagd', status: 'discovered', priority: '', discoveredAt: today, history: [{ at: now, by: 'adam', status: 'discovered', note: 'Tillagd manuellt' }] };
+    setStatus('saving');
+    try { await Store.set('career/jobs/' + id, doc, null); applyCareerDoc('career/jobs/' + id, doc); setStatus('saved'); closeSheet(); render(); toast('Jobbet är tillagt'); }
+    catch (e) { setStatus('error'); sheetMsg('Kunde inte spara (' + ((e && (e.code || e.message)) || 'okänt fel') + ').'); }
+  }
+  function openEmp(id) {
+    const e = CAR.emps.filter((x) => x._id === id)[0]; if (!e) return;
+    sheetState = { type: 'emp', id };
+    const u = safeUrl(e.careerUrl);
+    const rows = [['Bransch', e.industry], ['Ort', e.city], ['Relevanta avdelningar', (e.departments || []).join(', ')], ['Spontanansökan', e.spontaneous ? (e.spontaneousReason || 'Föreslagen') : ''], ['Senast sett jobb', e.lastJobSeen ? C.dshort(e.lastJobSeen) : ''], ['Jobb sedda', e.jobsSeen]];
+    const jobs = CAR.jobs.filter((j) => j.employerId === id);
+    const html = sheetHead(e.name || id) + '<div class="kv">' + rows.filter((r) => r[1]).map((r) => '<div><small>' + esc(r[0]) + '</small><b>' + esc(r[1]) + '</b></div>').join('') + '</div>' +
+      (u ? '<div class="btns"><a class="btn ghost" href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">Karriärsida ' + svg('ext') + '</a></div>' : '') +
+      (jobs.length ? '<div class="sec-title">Jobb hos arbetsgivaren</div>' + jobs.map(jobRow).join('') : '') +
+      '<form id="empForm" class="form" novalidate>' + fieldHtml({ k: 'notes', l: 'Anteckningar', t: 'textarea' }, e.notes) + formBtns(false, 'Stäng') + '</form>';
+    if ($('#overlay').hidden) showSheet(html, 'Arbetsgivare'); else { $('#sheet').innerHTML = '<div class="grab" aria-hidden="true"></div>' + html; $('#sheet').scrollTop = 0; }
+  }
+  async function saveEmp() {
+    const el = $('#f_notes'), id = sheetState.id;
+    setStatus('saving');
+    try { const r = await Store.update('career/employers/' + id, { notes: el ? el.value.trim() : '', updatedAt: new Date().toISOString() }); applyCareerDoc('career/employers/' + id, r.data); setStatus('saved'); closeSheet(); render(); toast('Sparat'); }
+    catch (e) { setStatus('error'); sheetMsg('Kunde inte spara (' + ((e && (e.code || e.message)) || 'okänt fel') + ').'); }
+  }
+  function openReport() {
+    const rep = CAR.reps.filter((r) => !r.test)[0] || CAR.reps[0]; if (!rep) return;
+    const c = rep.counts || {};
+    const top = (rep.top || []).map(jobById).filter(Boolean);
+    let h = sheetHead('Dagsrapport ' + C.dshort(rep.date));
+    h += '<div class="grid3">' + [['Nya jobb', c.newFound], ['Relevanta', c.relevant], ['Hög prioritet', c.high], ['Medel', c.medium], ['Låg', c.low], ['Ej behörig', c.notEligible], ['Sökningar', c.searches], ['Dubbletter', c.duplicates], ['Utgångna', c.expired]].filter((x) => x[1] != null).map((x) => '<div class="num"><small>' + x[0] + '</small><b>' + esc(x[1]) + '</b></div>').join('') + '</div>';
+    if (rep.summary) h += '<p class="body-text">' + esc(rep.summary) + '</p>';
+    if (top.length) h += '<div class="sec-title">Dagens bästa möjligheter</div>' + top.map(jobRow).join('');
+    if (rep.errors && rep.errors.length) h += '<div class="sec-title">Problem under sökningen</div><ul class="list err">' + rep.errors.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>';
+    if (rep.sources && rep.sources.length) h += '<div class="sec-title">Källor</div><ul class="list">' + rep.sources.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>';
+    showSheet(h, 'Dagsrapport');
+  }
+
+  /* ---------- export ---------- */
+  async function exportAll() {
+    const payload = { exportedAt: new Date().toISOString(), app: 'Personal HQ', schema: 1, state: S, career: { meta: CAR.meta, jobs: CAR.jobs, employers: CAR.emps, reports: CAR.reps }, tiktok: { latest: TT.latest, daily: TT.daily } };
+    const name = 'personal-hq-' + todayStr() + '.json', json = JSON.stringify(payload, null, 2);
+    // iPhone: dela-arket (spara i Filer/iCloud). Annars vanlig nedladdning.
+    try {
+      if (typeof File === 'function' && navigator.share && navigator.canShare) {
+        const file = new File([json], name, { type: 'application/json' });
+        if (navigator.canShare({ files: [file] })) {
+          try { await navigator.share({ files: [file], title: name }); toast('Exporten är delad'); return; }
+          catch (e) { if (e && e.name === 'AbortError') { toast('Exporten avbröts'); return; } /* annars: ladda ner i stället */ }
+        }
+      }
+    } catch (e) { /* fall tillbaka */ }
+    try {
+      const blob = new Blob([json], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+      toast('Exporten är skapad');
+    } catch (e) { toast('Exporten misslyckades'); }
+  }
+
+  /* ---------- inställningar / menyer ---------- */
+  async function openSettings() {
+    const theme = ls.get(THEME) || 'auto';
+    const fa = await Auth.faceIdAvailable(), fe = Auth.faceIdEnabled();
+    sheetState = { type: 'settings' };
+    let h = sheetHead('Inställningar');
+    h += '<div class="linklist">' +
+      '<button class="row" data-act="lockNow"><span class="main"><b>Lås nu</b><small>Kräver PIN eller Face ID</small></span></button>' +
+      (fa || fe ? '<button class="row" data-act="' + (fe ? 'faceOff' : 'faceOn') + '"><span class="main"><b>' + (fe ? 'Stäng av Face ID' : 'Aktivera Face ID') + '</b><small>PIN fungerar alltid som reserv</small></span></button>' : '') +
+      '<button class="row" data-act="changePin"><span class="main"><b>Byt PIN-kod</b></span></button>' +
+      '<button class="row" data-act="export"><span class="main"><b>Exportera all data</b><small>JSON-fil med allt i appen</small></span></button>' +
+      '</div>';
+    h += '<div class="sec-title">Utseende</div><div class="seg" style="--n:3">' + [['auto', 'Auto'], ['light', 'Ljust'], ['dark', 'Mörkt']].map((x) => '<button data-theme-set="' + x[0] + '" aria-selected="' + (theme === x[0]) + '">' + x[1] + '</button>').join('') + '</div>';
+    if (Store.mock) h += '<div class="sec-title">Testläge</div><div class="linklist"><button class="row" data-act="resetMock"><span class="main"><b>Återställ testdata</b><small>Läser in seed/docs.json igen</small></span></button></div>';
+    h += '<div class="linklist mt"><button class="row danger-row" data-act="signOut"><span class="main"><b>Logga ut</b></span></button></div>';
+    h += '<div class="small muted center mt">Adam HQ · ' + (Store.mock ? 'testläge' : 'Supabase') + '</div>';
+    showSheet(h, 'Inställningar');
+  }
+  function openKeMenu() {
+    sheetState = { type: 'menu' };
+    showSheet(sheetHead('Karriär & Ekonomi') + '<div class="linklist">' +
+      '<button class="row" data-sub="arb"><span class="main"><b>Arbetsgivare</b><small>' + CAR.emps.length + ' st</small></span>' + svg('chev', 'chev') + '</button>' +
+      '<button class="row" data-sub="stat"><span class="main"><b>Statistik</b></span>' + svg('chev', 'chev') + '</button>' +
+      '<button class="row" data-act="report"><span class="main"><b>Senaste dagsrapport</b></span>' + svg('chev', 'chev') + '</button>' +
+      '<button class="row" data-act="export"><span class="main"><b>Exportera all data</b><small>JSON-fil med allt i appen</small></span></button></div>', 'Meny');
+  }
+  function plusAction() {
+    const t = ui.tab;
+    if (t === 'hem') { openSheet('event', undefined, { date: ui.hemSeg === 'vecka' ? ui.day : todayStr() }); return; }
+    if (t === 'ke') { if (ui.keSeg === 'ekonomi') openSheet('fixed'); else openJobAdd(); return; }
+    if (t === 'halsa') { if (ui.halsaSeg === 'gym') openSheet('workout'); else if (ui.halsaSeg === 'somn') openSheet('sleep'); else if (ui.book) openSheet('bnote', undefined, { bookId: ui.book }); else openSheet('book'); return; }
+    if (t === 'musik') { openSheet('mplan'); return; }
+    if (t === 'mal') { openSheet(ui.malSeg === 'mal' ? 'goal' : ui.malSeg === 'todo' ? 'todo' : 'remind'); }
+  }
+
+  /* ---------- toast ---------- */
+  let toastT = null;
+  function toast(t) { const el = $('#toast'); if (!el) return; el.textContent = t; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 1800); }
+
+  /* ---------- klick ---------- */
+  document.addEventListener('click', (e) => {
+    if (!appVisible) return;
+    const el = e.target.closest('[data-tab],[data-go],[data-seg],[data-sub],[data-act],[data-add],[data-edit],[data-done],[data-day],[data-week],[data-rec],[data-month],[data-book],[data-page],[data-cprio],[data-job],[data-cact],[data-emp],[data-type],[data-close],[data-del],[data-tt],[data-theme-set],#overlay');
+    if (!el) return;
+    const d = el.dataset;
+    if (el.id === 'overlay') { if (e.target === el) closeSheet(); return; }
+    if (d.close) { closeSheet(); return; }
+    if (d.tab) {
+      if (d.tab === ui.tab) { // tryck på aktiv flik: tillbaka till toppnivå
+        if (ui.tab === 'ke') ui.keSub = '';
+        if (ui.tab === 'halsa') ui.book = null;
+        render(); window.scrollTo({ top: 0, behavior: 'smooth' }); return;
+      }
+      go(d.tab); return;
+    }
+    if (d.go) { const p = d.go.split(':'); closeSheet(); if (p[0] === 'musik' && p[1] === 'ach') { go('musik'); setTimeout(() => { const a = $('#ach'); if (a) a.scrollIntoView({ behavior: 'smooth' }); }, 60); return; } go(p[0], p[1]); return; }
+    if (d.seg) { const p = d.seg.split(':'); ui[p[0]] = p[1]; if (p[0] === 'keSeg') ui.keSub = ''; if (p[0] === 'halsaSeg') ui.book = null; saveUi(); render(); window.scrollTo(0, 0); return; }
+    if (d.sub !== undefined) { closeSheet(); ui.keSub = d.sub; if (ui.tab !== 'ke') { go('ke'); ui.keSub = d.sub; } render(); window.scrollTo(0, 0); return; }
+    if (d.themeSet) { if (d.themeSet === 'auto') ls.del(THEME); else ls.set(THEME, d.themeSet); applyTheme(); Array.prototype.forEach.call(document.querySelectorAll('[data-theme-set]'), (b) => b.setAttribute('aria-selected', b.dataset.themeSet === d.themeSet)); return; }
+    if (d.act) {
+      const a = d.act;
+      if (a === 'plus') plusAction();
+      else if (a === 'settings') openSettings();
+      else if (a === 'kemenu') openKeMenu();
+      else if (a === 'export') exportAll();
+      else if (a === 'addjob') openJobAdd();
+      else if (a === 'report') openReport();
+      else if (a === 'lockNow') { closeSheet(); Auth.lockNow(); }
+      else if (a === 'signOut') { closeSheet(); signOut(); }
+      else if (a === 'changePin') { closeSheet(); Auth.changePin(); }
+      else if (a === 'faceOn') { Auth.enableFaceId().then(() => { toast('Face ID är aktiverat'); openSettings(); }, (err) => toast('Face ID kunde inte aktiveras (' + (err.name || 'fel') + ')')); }
+      else if (a === 'faceOff') { Auth.disableFaceId(); toast('Face ID är avstängt'); openSettings(); }
+      else if (a === 'resetMock') { if (window.confirm('Återställa all testdata till seed?')) { Store.resetMock().then(() => { [CACHE, DIRTY, BASE, BASEDOC].forEach(ls.del); location.reload(); }); } }
+      else if (a === 'reloadCareer') { loadCareer().then(render); }
+      else if (a === 'ttRefresh') { refreshTikTok(); }
+      else if (a === 'clearSample') whenSynced(() => { ['events', 'tasks', 'income', 'fixed', 'wishes', 'goals'].forEach((k) => { S[k] = S[k].filter((x) => !x.ex); }); S.buffer = { target: 0, saved: 0, monthly: 0 }; S.sample = false; save(); render(); });
+      else if (a === 'clearDone') { const k = d.kind; whenSynced(() => { S.tasks = S.tasks.filter((x) => !(x.done && (!k || x.kind === k))); save(); render(); }); }
+      return;
+    }
+    if (d.job) { if (!$('#overlay').hidden && sheetState && sheetState.type !== 'job' && sheetState.type !== 'emp' && sheetState.type !== 'report') closeSheet(); openJob(d.job); return; }
+    if (d.emp) { openEmp(d.emp); return; }
+    if (d.cact) { careerAction(d.cact, el); return; }
+    if (d.cprio !== undefined) { ui.cprio = d.cprio; render(); return; }
+    if (d.tt) { ui.ttSort = d.tt; saveUi(); render(); return; }
+    if (d.type) { openSheet(d.type, undefined, sheetState && sheetState.preset); return; }
+    if (d.del) {
+      if (!delArmed) { delArmed = true; el.textContent = 'Tryck igen för att ta bort'; el.classList.add('armed'); return; }
+      const T = TYPES[sheetState.type], id = sheetState.id, typ = sheetState.type;
+      whenSynced(() => {
+        S[T.coll] = S[T.coll].filter((x) => x.id !== id);
+        if (typ === 'book') { S.bnotes = S.bnotes.filter((n) => n.bookId !== id); ui.book = null; }
+        closeSheet(); save(); render(); toast('Borttaget');
+      });
+      return;
+    }
+    if (d.month !== undefined) {
+      const mstep = +d.month;
+      if (mstep === 0) ui.month = todayStr().slice(0, 7);
+      else { const mq = ui.month.split('-'), mdt = new Date(+mq[0], +mq[1] - 1 + mstep, 1); ui.month = mdt.getFullYear() + '-' + pad(mdt.getMonth() + 1); }
+      render(); return;
+    }
+    if (d.book !== undefined) { ui.book = d.book || null; render(); window.scrollTo(0, 0); return; }
+    if (d.page) { openSheet('pageup', d.page); return; }
+    if (d.add) {
+      const p2 = {};
+      if (d.date) { if (d.add === 'event') p2.date = d.date; if (d.add === 'remind' || d.add === 'todo') p2.due = d.date; }
+      if (d.tag) p2.tag = d.tag;
+      if (d.area) p2.area = d.area;
+      if (d.bk) p2.bookId = d.bk;
+      if (d.ym) p2.month = d.ym;
+      openSheet(d.add, undefined, p2); return;
+    }
+    if (d.edit) { const p = d.edit.split(':'); openSheet(p[0], TYPES[p[0]] && TYPES[p[0]].single ? undefined : p[1]); return; }
+    if (d.done) {
+      const tid = d.done;
+      whenSynced(() => { const t = S.tasks.filter((x) => x.id === tid)[0]; if (t) { t.done = !t.done; save(); render(); toast(t.done ? 'Klart' : 'Ångrat'); } });
+      return;
+    }
+    if (d.day) { ui.day = d.day; render(); return; }
+    if (d.week !== undefined) {
+      const n = +d.week;
+      ui.week = n === 0 ? ymd(monday(new Date())) : ymd(addDays(parse(ui.week), n * 7));
+      ui.day = n === 0 ? todayStr() : ui.week; render(); return;
+    }
+    if (d.rec) { const r = d.rec; whenSynced(() => { if (r === '1') S.rec.log.push(todayStr()); else S.rec.log.pop(); save(); render(); }); }
+  });
+  document.addEventListener('submit', (e) => {
+    const id = e.target.id;
+    if (id === 'sheetForm') { e.preventDefault(); whenSynced(submitSheet); }
+    else if (id === 'jobForm') { e.preventDefault(); saveJob(); }
+    else if (id === 'jobAddForm') { e.preventDefault(); addJob(); }
+    else if (id === 'empForm') { e.preventDefault(); saveEmp(); }
+  });
+  document.addEventListener('change', (e) => {
+    if (e.target.id === 'ccat') { ui.ccat = e.target.value; render(); }
+    else if (e.target.id === 'cyear') { ui.cyear = e.target.value; render(); }
+  });
+  document.addEventListener('input', (e) => { if (e.target.classList && e.target.classList.contains('invalid')) e.target.classList.remove('invalid'); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#overlay').hidden) closeSheet(); });
+
+  /* ---------- realtid ---------- */
+  Store.subscribe((ev) => {
+    if (!ev.path || !loaded || !S) return;
+    if (ev.path === 'state') {
+      if (!ev.data) return;
+      if (ev.updated_at && ev.updated_at === base) return;              // eko av vår egen skrivning
+      if (pendingSnap && canon(ev.data) === pendingSnap) return;         // eko innan skrivningen svarat
+      if (!isDirty() && !writing && canon(ev.data) === canon(S)) { setBase(ev.updated_at, ev.data); return; }
+      // ändring från en annan enhet: ersätt, eller slå ihop med osparade lokala ändringar
+      if (absorbRemote({ data: ev.data, updated_at: ev.updated_at }) === 'merged') { clearTimeout(timer); timer = setTimeout(flush, 600); }
+      render(); return;
+    }
+    if (ev.path === 'career' || ev.path.indexOf('career/') === 0) {
+      applyCareerDoc(ev.path, ev.data);
+      if (sheetState && sheetState.type === 'job' && ev.path === 'career/jobs/' + sheetState.id && !$('#overlay').hidden && !document.activeElement.closest('#jobForm')) openJob(sheetState.id);
+      render(); return;
+    }
+    if (ev.path.indexOf('tiktok/') === 0) { loadTikTok().then(() => { if (ui.tab === 'musik') render(); }); }
+  });
+  // efter (åter)anslutning av realtidskanalen: läs om, eftersom ändringar kan ha missats
+  Store.onStatus((st) => { if (st === 'SUBSCRIBED' && appVisible) resync(); });
+
+  /* ---------- TikTok: uppdatera när fliken öppnas och var 5:e minut ---------- */
+  let ttBusy = false;
+  async function refreshTikTok() {
+    if (ttBusy || !appVisible) return; ttBusy = true;
+    await loadTikTok(); ttBusy = false;
+    if (ui.tab === 'musik') render();
+  }
+  setInterval(() => { if (appVisible && document.visibilityState === 'visible') refreshTikTok(); }, 5 * 60 * 1000);
+  // håll "Nu / Nästa" och hälsningen färska
+  setInterval(() => { if (appVisible && ui.tab === 'hem' && $('#overlay').hidden && document.visibilityState === 'visible') render(); }, 60 * 1000);
+
+  /* ---------- sekretesskydd i appväxlaren + omläsning när appen blir synlig ---------- */
+  const shield = (on) => { const el = $('#shield'); if (el) el.hidden = !on; };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { shield(true); return; }
+    shield(false);
+    if (appVisible) { resync(); if ($('#overlay').hidden) render(); }
+  });
+  window.addEventListener('pagehide', () => shield(true));
+  window.addEventListener('pageshow', () => { if (document.visibilityState !== 'hidden') shield(false); });
+
+  /* ---------- start / städning ---------- */
+  /* körs vid VARJE utloggning (manuell, för många PIN-fel, glömt PIN, SIGNED_OUT-händelse) */
+  function wipeLocal() {
+    clearTimeout(timer); clearTimeout(retryTimer); clearTimeout(readTimer);
+    ['hq-', 'hq-mock-'].forEach((p) => ['state-cache-v1', 'state-dirty', 'state-base', 'state-basedoc'].forEach((k) => ls.del(p + k)));
+    clearConflictCopies();
+    S = null; C.setState(null); loaded = false; remoteOk = false; base = null; baseDoc = null; rowExists = false; editSeq++;
+    dataReady = null;
+    Store.stopRealtime();
+    CAR.meta = null; CAR.jobs = []; CAR.emps = []; CAR.reps = []; CAR.ready = false; CAR.err = '';
+    TT.latest = null; TT.daily = [];
+  }
+  async function signOut() {
+    if (isDirty()) { await flush(); if (isDirty() && !window.confirm('Allt är inte sparat i molnet än. Logga ut ändå? Osparade ändringar försvinner.')) return; }
+    Auth.signOut();
+  }
+  function showApp() {
+    appVisible = true;
+    $('#app').hidden = false;
+    if (!$('#tabbar').innerHTML) buildNav();
+    $('#mockBadge').hidden = !Store.mock;
+    applyHash(true);
+  }
+  function hideApp() {
+    appVisible = false;
+    dataReady = null; // nästa upplåsning läser om allt från servern
+    if (!$('#overlay').hidden) { $('#overlay').classList.remove('open'); $('#overlay').hidden = true; $('#sheet').innerHTML = ''; sheetState = null; }
+    document.body.classList.remove('noscroll');
+    $('#app').hidden = true;
+    $('#view').innerHTML = ''; $('#hdr').innerHTML = ''; $('#segs').innerHTML = '';
+  }
+  function gateMsg(html) { const g = $('#gate'); g.hidden = false; document.body.classList.add('gated'); g.innerHTML = '<div class="gate-in">' + html + '</div>'; return g; }
+  let dataReady = null;
+  async function onUnlocked() {
+    if (!dataReady) dataReady = (async () => {
+      setStatus('loading');
+      const r = await loadState();
+      if (r === 'error') throw new Error('Kunde inte läsa dina data. Kontrollera nätet och försök igen.');
+      if (r === 'empty') return 'empty';
+      await Promise.all([loadCareer(), loadTikTok()]);
+      Store.startRealtime();
+      return 'ok';
+    })();
+    let res;
+    try { res = await dataReady; }
+    catch (e) {
+      dataReady = null;
+      const g = gateMsg('<h1 class="gate-title">Adam HQ</h1><p class="gate-msg">' + esc(e.message) + '</p><div class="gate-form"><button class="btn wide" id="gRetryLoad" type="button">Försök igen</button></div>');
+      g.querySelector('#gRetryLoad').addEventListener('click', () => { g.hidden = true; onUnlocked(); });
+      return;
+    }
+    if (res === 'empty') {
+      // ingen data på servern och ingen lokal kopia: skapa INTE tomt automatiskt
+      dataReady = null;
+      const g = gateMsg('<h1 class="gate-title">Ingen data hittades</h1><p class="gate-sub">Det finns inget sparat i molnet för den här appen, och ingen kopia på den här enheten. Om du väntar på en import, vänta och försök igen.</p><div class="gate-form"><button class="btn wide" id="gRetryLoad" type="button">Försök igen</button><button class="btn ghost wide" id="gStartEmpty" type="button">Starta tomt</button></div>');
+      g.querySelector('#gRetryLoad').addEventListener('click', () => { g.hidden = true; onUnlocked(); });
+      g.querySelector('#gStartEmpty').addEventListener('click', async () => {
+        if (!window.confirm('Starta med en helt tom app? Det skapar ett nytt, tomt dokument i molnet.')) return;
+        g.hidden = true; document.body.classList.remove('gated');
+        useState({}); loaded = true; rowExists = false; base = null; baseDoc = null;
+        save(); clearTimeout(timer); await flush();
+        await Promise.all([loadCareer(), loadTikTok()]); Store.startRealtime();
+        dataReady = Promise.resolve('ok');
+        showApp();
+      });
+      return;
+    }
+    showApp();
+  }
+  async function boot() {
+    try { await Store.init(); }
+    catch (e) {
+      gateMsg('<h1 class="gate-title">Adam HQ</h1><p class="gate-msg">' + esc(e.message || 'Kunde inte starta.') + '</p><button class="btn wide" onclick="location.reload()">Ladda om</button>');
+      return;
+    }
+    if (Store.mock) document.documentElement.classList.add('is-mock');
+    await Auth.start({ store: Store, onUnlocked, onLock: hideApp, onSignedOut: wipeLocal });
+  }
+  // för tester i testläge
+  if (Store.mock) window.__hq = { get S() { return S; }, C, CAR, TT, ui, flush, render, resync, get base() { return base; } };
+  boot();
+})();

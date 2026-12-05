@@ -1,7 +1,50 @@
 <!doctype html>
-<html lang="sv"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
 <title>Adam HQ</title>
-<meta name="robots" content="noindex">
-<meta http-equiv="refresh" content="0; url=https://claude.ai/artifact/3WmBeq6jdg6eYR52fNudWz">
-<link rel="stylesheet" href="/style.css">
-</head><body><main><h1>Adam HQ</h1><p class="d">Öppnar din app…</p><p><a href="https://claude.ai/artifact/3WmBeq6jdg6eYR52fNudWz">Öppna Livsappen</a></p><p><a href="/privacy/">Privacy Policy</a> · <a href="/terms/">Terms of Service</a></p></main><script>location.replace('https://claude.ai/artifact/3WmBeq6jdg6eYR52fNudWz');</script></body></html>
+<meta name="description" content="Adam HQ – privat app">
+<meta name="theme-color" content="#F6F3EE" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0E0D0C" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Adam HQ">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<noscript><p style="padding:24px">Adam HQ behöver JavaScript.</p></noscript>
+
+<div id="gate" class="gate" hidden></div>
+
+<div id="app" hidden>
+  <header class="top">
+    <div class="top-in" id="hdr"></div>
+    <div class="top-meta"><span id="mockBadge" class="mock" hidden>Testläge</span><span id="status" class="status" aria-live="polite"></span></div>
+  </header>
+  <div class="segwrap" id="segs"></div>
+  <main id="view" class="view"></main>
+  <nav class="tabbar" id="tabbar" aria-label="Huvudmeny"></nav>
+</div>
+
+<div class="overlay" id="overlay" hidden><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="shield" id="shield" hidden aria-hidden="true"><div class="gate-mark"><i></i><i></i><i></i></div></div>
+
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="core.js"></script>
+<script src="data.js"></script>
+<script src="auth.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
