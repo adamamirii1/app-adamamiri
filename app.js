@@ -17,6 +17,7 @@
   let S = null, loaded = false;
   const CAR = { meta: null, jobs: [], emps: [], reps: [], ready: false, err: '' };
   const TT = { latest: null, daily: [], err: '', loading: false };
+  const CVS = { list: [], ready: false, err: '' }; // cv/<id>-dokument (CV-versioner)
   const todayStr = () => ymd(new Date());
   const ui = Object.assign({
     tab: 'hem', hemSeg: 'idag', day: todayStr(), week: ymd(monday(new Date())),
@@ -182,7 +183,7 @@
       if (rr.ok) {
         if (rr.remote) { if (absorbRemote(rr.remote)) render(); }
         else { rowExists = false; base = null; }
-        await loadCareer();
+        await Promise.all([loadCareer(), loadCVs()]);
         render();
         if (isDirty()) flush(); else setStatus('saved');
       }
@@ -205,6 +206,111 @@
       CAR.ready = true; CAR.err = '';
     } catch (e) { console.warn(e); CAR.err = 'Karriärdata kunde inte läsas. Försök igen senare.'; }
   }
+  /* ---------- CV-dokument (cv/<id>) ---------- */
+  async function loadCVs() {
+    try {
+      const rows = await Store.list('cv/');
+      CVS.list = rows.filter((r) => r.data && typeof r.data === 'object').map((r) => Object.assign({}, r.data, { _id: lastSeg(r.path), _updated: r.updated_at }));
+      CVS.list.sort((a, b) => ((a.label || a._id) < (b.label || b._id) ? -1 : 1));
+      CVS.ready = true; CVS.err = '';
+    } catch (e) { console.warn(e); CVS.err = 'CV:n kunde inte läsas just nu.'; }
+  }
+  function applyCvDoc(path, data) {
+    const id = lastSeg(path), i = CVS.list.findIndex((c) => c._id === id);
+    if (data == null || typeof data !== 'object') { if (i >= 0) CVS.list.splice(i, 1); return; }
+    const o = Object.assign({}, data, { _id: id });
+    if (i >= 0) CVS.list[i] = o; else CVS.list.push(o);
+  }
+  const cvById = (id) => CVS.list.filter((c) => c._id === id)[0] || null;
+  /* vilket CV hör till jobbet: cvId i första hand, annars närmaste match på cvVersion-texten */
+  function cvForJob(j) {
+    if (j.cvId) return { id: String(j.cvId), guessed: false };
+    const t = String(j.cvVersion || '').toLowerCase();
+    if (!t) return null;
+    let id = null;
+    if (/bank|finans|försäkr|forsakr/.test(t)) id = 'sv_bank';
+    else if (/affär|affar|inköp|inkop|försälj|forsalj|sälj/.test(t)) id = 'sv_affar';
+    else if (/admin|analys|offentlig/.test(t)) id = 'sv_admin';
+    else if (/^en\b|english|engelsk/.test(t)) id = 'en_master';
+    else if (/^sv\b|svensk|grund|master/.test(t)) id = 'sv_master';
+    return id ? { id, guessed: true } : null;
+  }
+  const cvLabel = (c, id) => (c && (c.label || c.docTitle)) || id;
+  /* CV som läsbart dokument */
+  function cvDocHtml(c) {
+    const arr = (x) => (Array.isArray(x) ? x : []);
+    let h = '<article class="cvdoc" lang="' + (/^en/.test(c._id || '') ? 'en' : 'sv') + '">';
+    h += '<h1 class="cv-name">' + esc(c.name || '') + '</h1>';
+    if (arr(c.contact).length) h += '<p class="cv-contact">' + arr(c.contact).map(esc).join(' · ') + '</p>';
+    arr(c.sections).forEach((s) => {
+      if (!s || typeof s !== 'object') return;
+      h += '<section class="cv-sec"><h2>' + esc(s.heading || '') + '</h2>';
+      if (s.text) h += '<p class="cv-text">' + esc(s.text) + '</p>';
+      arr(s.entries).forEach((e) => {
+        if (!e || typeof e !== 'object') return;
+        h += '<div class="cv-entry"><div class="cv-eh"><span><b>' + esc(e.title || '') + '</b>' + (e.org ? ', ' + esc(e.org) : '') + '</span>' + (e.dates ? '<span class="cv-dates">' + esc(e.dates) + '</span>' : '') + '</div>';
+        if (e.note) h += '<p class="cv-note">' + esc(e.note) + '</p>';
+        arr(e.text).forEach((t) => { h += '<p class="cv-text">' + esc(t) + '</p>'; });
+        if (arr(e.bullets).length) h += '<ul class="cv-bullets">' + arr(e.bullets).map((b) => '<li>' + esc(b) + '</li>').join('') + '</ul>';
+        h += '</div>';
+      });
+      arr(s.lines).forEach((l) => { if (Array.isArray(l)) h += '<p class="cv-line"><b>' + esc(l[0]) + ':</b> ' + esc(l[1]) + '</p>'; });
+      if (s.footer) h += '<p class="cv-note">' + esc(s.footer) + '</p>';
+      h += '</section>';
+    });
+    return h + '</article>';
+  }
+  /* samma innehåll som ren text (för att klistra in i formulär) */
+  function cvPlainText(c) {
+    const arr = (x) => (Array.isArray(x) ? x : []), out = [];
+    out.push(String(c.name || ''));
+    if (arr(c.contact).length) out.push(arr(c.contact).join(' · '));
+    arr(c.sections).forEach((s) => {
+      if (!s) return;
+      out.push('', String(s.heading || '').toUpperCase());
+      if (s.text) out.push(s.text);
+      arr(s.entries).forEach((e) => {
+        if (!e) return;
+        out.push((e.title || '') + (e.org ? ', ' + e.org : '') + (e.dates ? ' (' + e.dates + ')' : ''));
+        if (e.note) out.push(e.note);
+        arr(e.text).forEach((t) => out.push(t));
+        arr(e.bullets).forEach((b) => out.push('– ' + b));
+      });
+      arr(s.lines).forEach((l) => { if (Array.isArray(l)) out.push(l[0] + ': ' + l[1]); });
+      if (s.footer) out.push(s.footer);
+    });
+    return out.join('\n');
+  }
+  function openCv(id, fromJob) {
+    const c = cvById(id);
+    sheetState = { type: 'cv', id, fromJob: fromJob || null };
+    let h = sheetHead(c ? cvLabel(c, id) : 'CV');
+    if (!c) h += empty('CV:t "' + esc(id) + '" finns inte i appen än.' + (CVS.err ? ' ' + esc(CVS.err) : ''));
+    else {
+      const upd = c.updatedAt || c._updated;
+      h += '<div class="small muted mb">' + esc(c.docTitle || '') + (upd && isYmd(String(upd)) ? ' · uppdaterat ' + esc(C.dshort(String(upd))) : '') + '</div>';
+      h += '<div class="btns cv-actions"><button class="btn" type="button" data-cvcopy="' + esc(id) + '">Kopiera CV-text</button>' + (fromJob ? '<button class="btn ghost" type="button" data-job="' + esc(fromJob) + '">Tillbaka till jobbet</button>' : '') + '</div>';
+      h += cvDocHtml(c);
+    }
+    if ($('#overlay').hidden) showSheet(h, 'CV'); else { $('#sheet').innerHTML = '<div class="grab" aria-hidden="true"></div>' + h; $('#sheet').scrollTop = 0; }
+  }
+  function openCvList() {
+    sheetState = { type: 'cvlist' };
+    const used = (id) => CAR.jobs.filter((j) => { const m = cvForJob(j); return m && m.id === id; }).length;
+    let h = sheetHead('Mina CV');
+    if (CVS.err && !CVS.list.length) h += empty(esc(CVS.err));
+    else if (!CVS.list.length) h += empty('Inga CV sparade i appen än.');
+    else h += '<div class="linklist">' + CVS.list.map((c) => {
+      const n = used(c._id);
+      return '<button class="row" data-cv="' + esc(c._id) + '"><span class="main"><b>' + esc(cvLabel(c, c._id)) + '</b><small>' + esc([c.docTitle, n ? n + (n === 1 ? ' ansökan' : ' ansökningar') : ''].filter(Boolean).join(' · ')) + '</small></span>' + svg('chev', 'chev') + '</button>';
+    }).join('') + '</div>';
+    showSheet(h, 'Mina CV');
+  }
+  function copyText(txt, el, okTxt) {
+    const fail = () => { el.textContent = 'Kunde inte kopiera. Markera texten i stället.'; };
+    try { navigator.clipboard.writeText(txt).then(() => { el.textContent = okTxt; }, fail); } catch (e) { fail(); }
+  }
+
   function applyCareerDoc(path, data, bulk) {
     const put = (arr, id) => {
       const i = arr.findIndex((x) => x._id === id);
@@ -1019,6 +1125,15 @@
     if (j.summary) h += '<p class="body-text">' + esc(j.summary) + '</p>';
     if (j.notes) h += '<div class="sec-title">Anteckningar</div><p class="body-text pre">' + linkify(j.notes) + '</p>';
     if (j.cvVersion || j.coverLetter) h += '<div class="kv">' + (j.cvVersion ? '<div><small>CV-version</small><b>' + esc(j.cvVersion) + '</b></div>' : '') + (j.coverLetter ? '<div><small>Personligt brev</small><b>' + esc(j.coverLetter) + '</b></div>' : '') + '</div>';
+    // CV som hör till ansökan
+    const cvm = cvForJob(j);
+    if (cvm || j.cvVersion) {
+      const cdoc = cvm ? cvById(cvm.id) : null;
+      h += '<div class="cvbox"><div class="main"><small>CV för ansökan</small><b>' + esc(cdoc ? cvLabel(cdoc, cvm.id) : (j.cvVersion || (cvm && cvm.id) || '')) + '</b>' +
+        (cvm && cvm.guessed ? '<small>Vald utifrån CV-versionen "' + esc(j.cvVersion) + '"</small>' : '') +
+        (!cdoc ? '<small>' + (cvm ? 'CV-dokumentet finns inte i appen än.' : 'Ingen matchande CV-version i appen.') + '</small>' : '') + '</div>' +
+        (cdoc ? '<button class="btn ghost" type="button" data-cv="' + esc(cvm.id) + '">Visa CV</button>' : '') + '</div>';
+    }
     if (j.letterDraft) h += '<details class="letter"' + (st === 'awaiting_approval' ? ' open' : '') + '><summary>Utkast till personligt brev</summary><div class="letter-text">' + esc(j.letterDraft) + '</div><div class="btns"><button class="btn ghost" type="button" data-cact="copyletter">Kopiera brevet</button></div><div class="small muted">Läs igenom och ändra innan du skickar.</div></details>';
     if (typeof sc.total === 'number') {
       h += '<div class="sec-title">Bedömning: ' + esc(sc.total) + '/100 · ' + esc(C.PRIOL[j.priority] || '') + '</div>';
@@ -1131,7 +1246,7 @@
 
   /* ---------- export ---------- */
   async function exportAll() {
-    const payload = { exportedAt: new Date().toISOString(), app: 'Personal HQ', schema: 1, state: S, career: { meta: CAR.meta, jobs: CAR.jobs, employers: CAR.emps, reports: CAR.reps }, tiktok: { latest: TT.latest, daily: TT.daily } };
+    const payload = { exportedAt: new Date().toISOString(), app: 'Personal HQ', schema: 1, state: S, career: { meta: CAR.meta, jobs: CAR.jobs, employers: CAR.emps, reports: CAR.reps }, tiktok: { latest: TT.latest, daily: TT.daily }, cv: CVS.list };
     const name = 'personal-hq-' + todayStr() + '.json', json = JSON.stringify(payload, null, 2);
     // iPhone: dela-arket (spara i Filer/iCloud). Annars vanlig nedladdning.
     try {
@@ -1175,6 +1290,7 @@
     showSheet(sheetHead('Karriär & Ekonomi') + '<div class="linklist">' +
       '<button class="row" data-sub="arb"><span class="main"><b>Arbetsgivare</b><small>' + CAR.emps.length + ' st</small></span>' + svg('chev', 'chev') + '</button>' +
       '<button class="row" data-sub="stat"><span class="main"><b>Statistik</b></span>' + svg('chev', 'chev') + '</button>' +
+      '<button class="row" data-act="cvlist"><span class="main"><b>Mina CV</b><small>' + CVS.list.length + ' versioner</small></span>' + svg('chev', 'chev') + '</button>' +
       '<button class="row" data-act="report"><span class="main"><b>Senaste dagsrapport</b></span>' + svg('chev', 'chev') + '</button>' +
       '<button class="row" data-act="export"><span class="main"><b>Exportera all data</b><small>JSON-fil med allt i appen</small></span></button></div>', 'Meny');
   }
@@ -1194,7 +1310,7 @@
   /* ---------- klick ---------- */
   document.addEventListener('click', (e) => {
     if (!appVisible) return;
-    const el = e.target.closest('[data-tab],[data-go],[data-seg],[data-sub],[data-act],[data-add],[data-edit],[data-done],[data-day],[data-week],[data-rec],[data-month],[data-book],[data-page],[data-cprio],[data-job],[data-cact],[data-emp],[data-type],[data-close],[data-del],[data-tt],[data-theme-set],#overlay');
+    const el = e.target.closest('[data-tab],[data-go],[data-seg],[data-sub],[data-act],[data-add],[data-edit],[data-done],[data-day],[data-week],[data-rec],[data-month],[data-book],[data-page],[data-cprio],[data-job],[data-cact],[data-emp],[data-cv],[data-cvcopy],[data-type],[data-close],[data-del],[data-tt],[data-theme-set],#overlay');
     if (!el) return;
     const d = el.dataset;
     if (el.id === 'overlay') { if (e.target === el) closeSheet(); return; }
@@ -1219,6 +1335,7 @@
       else if (a === 'export') exportAll();
       else if (a === 'addjob') openJobAdd();
       else if (a === 'report') openReport();
+      else if (a === 'cvlist') openCvList();
       else if (a === 'lockNow') { closeSheet(); Auth.lockNow(); }
       else if (a === 'signOut') { closeSheet(); signOut(); }
       else if (a === 'changePin') { closeSheet(); Auth.changePin(); }
@@ -1231,8 +1348,10 @@
       else if (a === 'clearDone') { const k = d.kind; whenSynced(() => { S.tasks = S.tasks.filter((x) => !(x.done && (!k || x.kind === k))); save(); render(); }); }
       return;
     }
-    if (d.job) { if (!$('#overlay').hidden && sheetState && sheetState.type !== 'job' && sheetState.type !== 'emp' && sheetState.type !== 'report') closeSheet(); openJob(d.job); return; }
+    if (d.job) { if (!$('#overlay').hidden && sheetState && ['job', 'emp', 'report', 'cv', 'cvlist'].indexOf(sheetState.type) < 0) closeSheet(); openJob(d.job); return; }
     if (d.emp) { openEmp(d.emp); return; }
+    if (d.cv) { openCv(d.cv, sheetState && sheetState.type === 'job' ? sheetState.id : null); return; }
+    if (d.cvcopy) { const c = cvById(d.cvcopy); if (c) copyText(cvPlainText(c), el, 'CV-texten är kopierad'); return; }
     if (d.cact) { careerAction(d.cact, el); return; }
     if (d.cprio !== undefined) { ui.cprio = d.cprio; render(); return; }
     if (d.tt) { ui.ttSort = d.tt; saveUi(); render(); return; }
@@ -1309,6 +1428,11 @@
       if (sheetState && sheetState.type === 'job' && ev.path === 'career/jobs/' + sheetState.id && !$('#overlay').hidden && !document.activeElement.closest('#jobForm')) openJob(sheetState.id);
       render(); return;
     }
+    if (ev.path.indexOf('cv/') === 0) {
+      applyCvDoc(ev.path, ev.data);
+      if (sheetState && sheetState.type === 'cv' && ev.path === 'cv/' + sheetState.id) openCv(sheetState.id, sheetState.fromJob);
+      return;
+    }
     if (ev.path.indexOf('tiktok/') === 0) { loadTikTok().then(() => { if (ui.tab === 'musik') render(); }); }
   });
   // efter (åter)anslutning av realtidskanalen: läs om, eftersom ändringar kan ha missats
@@ -1345,6 +1469,7 @@
     dataReady = null;
     Store.stopRealtime();
     CAR.meta = null; CAR.jobs = []; CAR.emps = []; CAR.reps = []; CAR.ready = false; CAR.err = '';
+    CVS.list = []; CVS.ready = false; CVS.err = '';
     TT.latest = null; TT.daily = [];
   }
   async function signOut() {
@@ -1374,7 +1499,7 @@
       const r = await loadState();
       if (r === 'error') throw new Error('Kunde inte läsa dina data. Kontrollera nätet och försök igen.' + (window.__hqErr ? ' (' + window.__hqErr + ')' : ''));
       if (r === 'empty') return 'empty';
-      await Promise.all([loadCareer(), loadTikTok()]);
+      await Promise.all([loadCareer(), loadTikTok(), loadCVs()]);
       Store.startRealtime();
       return 'ok';
     })();
@@ -1396,7 +1521,7 @@
         g.hidden = true; document.body.classList.remove('gated');
         useState({}); loaded = true; rowExists = false; base = null; baseDoc = null;
         save(); clearTimeout(timer); await flush();
-        await Promise.all([loadCareer(), loadTikTok()]); Store.startRealtime();
+        await Promise.all([loadCareer(), loadTikTok(), loadCVs()]); Store.startRealtime();
         dataReady = Promise.resolve('ok');
         showApp();
       });
@@ -1414,6 +1539,6 @@
     await Auth.start({ store: Store, onUnlocked, onLock: hideApp, onSignedOut: wipeLocal });
   }
   // för tester i testläge
-  if (Store.mock) window.__hq = { get S() { return S; }, C, CAR, TT, ui, flush, render, resync, get base() { return base; } };
+  if (Store.mock) window.__hq = { get S() { return S; }, C, CAR, TT, CVS, ui, cvForJob, cvPlainText, flush, render, resync, get base() { return base; } };
   boot();
 })();

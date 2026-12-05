@@ -392,6 +392,28 @@ details[open] > summary::after { transform: rotate(90deg); }
 .key.blank { visibility: hidden; }
 .gate .linkbtn { margin-top: 6px; }
 
+/* CV: ruta i jobbarket och CV som dokument */
+.cvbox { display: flex; align-items: center; gap: 12px; background: var(--surface2); border-radius: 14px; padding: 12px 14px; margin-top: 12px; }
+.cvbox .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cvbox small { color: var(--muted); font-size: 12.5px; }
+.cvbox b { font-weight: 600; overflow-wrap: anywhere; }
+.cvbox .btn { flex: none; }
+.cv-actions { margin: 0 0 14px; }
+.cvdoc { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 26px 22px 28px; box-shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 10px 30px rgba(40, 30, 15, .08); font-family: Cambria, "Iowan Old Style", Georgia, ui-serif, serif; color: var(--ink); font-size: 14.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.cv-name { font-family: inherit; font-weight: 400; font-size: 27px; letter-spacing: .08em; text-align: center; margin: 0 0 4px; }
+.cv-contact { text-align: center; color: var(--muted); font-size: 13px; margin: 0 0 8px; }
+.cv-sec h2 { font-family: inherit; font-size: 12.5px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; border-bottom: 1px solid var(--muted); padding-bottom: 3px; margin: 20px 0 8px; }
+.cv-entry { margin: 10px 0 0; }
+.cv-eh { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
+.cv-eh b { font-weight: 700; }
+.cv-dates { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.cv-note { font-style: italic; color: var(--muted); font-size: 13.5px; margin: 1px 0 2px; }
+.cv-text { margin: 4px 0; }
+.cv-bullets { margin: 3px 0 0; padding-left: 20px; }
+.cv-bullets li { margin: 2px 0; }
+.cv-line { margin: 4px 0; }
+@media (max-width: 400px) { .cvdoc { padding: 20px 16px 22px; font-size: 14px; } .cv-name { font-size: 24px; } }
+
 /* skydd i appväxlaren: täcker allt när appen inte är synlig */
 .shield { position: fixed; inset: 0; z-index: 200; background: var(--bg); display: grid; place-items: center; }
 
