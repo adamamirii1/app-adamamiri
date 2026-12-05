@@ -139,7 +139,7 @@
     let remote;
     try { remote = await Store.getDoc('state'); }
     catch (e) {
-      console.warn(e);
+      console.warn(e); window.__hqErr = (e && (e.code ? e.code + ': ' : '') + (e.message || String(e))) || '';
       setStatus('offline');
       clearTimeout(readTimer);
       readTimer = setTimeout(() => { resync(); }, readDelay);
@@ -1372,7 +1372,7 @@
     if (!dataReady) dataReady = (async () => {
       setStatus('loading');
       const r = await loadState();
-      if (r === 'error') throw new Error('Kunde inte läsa dina data. Kontrollera nätet och försök igen.');
+      if (r === 'error') throw new Error('Kunde inte läsa dina data. Kontrollera nätet och försök igen.' + (window.__hqErr ? ' (' + window.__hqErr + ')' : ''));
       if (r === 'empty') return 'empty';
       await Promise.all([loadCareer(), loadTikTok()]);
       Store.startRealtime();
