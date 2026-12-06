@@ -296,7 +296,7 @@
   }
   function openCvList() {
     sheetState = { type: 'cvlist' };
-    const used = (id) => CAR.jobs.filter((j) => { const m = cvForJob(j); return m && m.id === id; }).length;
+    const used = (id) => liveJobs().filter((j) => { const m = cvForJob(j); return m && m.id === id; }).length;
     let h = sheetHead('Mina CV');
     if (CVS.err && !CVS.list.length) h += empty(esc(CVS.err));
     else if (!CVS.list.length) h += empty('Inga CV sparade i appen än.');
@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261205b';
+  const APP_VERSION = '20261206a';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -547,7 +547,24 @@
     } catch (e) { console.warn(e); TT.err = 'Kunde inte hämta TikTok-statistiken just nu.'; }
     TT.loading = false;
   }
-  const realJobs = () => CAR.jobs.filter((j) => !j.test);
+  /* borttagna jobb (dismissed) ligger kvar i databasen så att den dagliga sökningen inte lägger till dem igen, men visas bara under "Borttagna" */
+  const liveJobs = () => CAR.jobs.filter((j) => !j.dismissed);
+  const realJobs = () => liveJobs().filter((j) => !j.test);
+  const PREP_ST = { discovered: 1, under_review: 1, qualified: 1 };
+  const AFTER_SUBMIT = { submitted: 1, responded: 1, interview_invited: 1, interview_done: 1, follow_up: 1, rejected: 1, offer: 1, accepted: 1, withdrawn: 1 };
+  const hasLetter = (j) => !!String(j.letterDraft || '').trim();
+  const prepOpen = (j) => !j.dismissed && !hasLetter(j) && !!PREP_ST[j.status || 'discovered'] && !j.approvedAt && !j.submittedAt;
+  /* beställd = Adam har tryckt "Förbered ansökan" och förberedelsen är inte klar än */
+  const prepPending = (j) => prepOpen(j) && j.prepRequested === true && !j.prepDoneAt;
+  const canPrep = (j) => prepOpen(j) && !prepPending(j);
+  const canDismiss = (j) => !j.submittedAt && !AFTER_SUBMIT[j.status];
+  const isChance = (j) => /^\s*Chansning:/i.test(String(j.scoreNote || ''));
+  function reviewText(r) {
+    if (r == null || r === '') return '';
+    if (typeof r !== 'object') return String(r);
+    const v = [r.verdict || r.status || r.result, r.note || r.summary || r.comment || r.text].filter((x) => x != null && x !== '' && typeof x !== 'object').map(String);
+    return v.join(' – ');
+  }
   const jobById = (id) => CAR.jobs.filter((j) => j._id === id)[0];
   const stripId = (o) => { const x = Object.assign({}, o); delete x._id; return x; };
 
@@ -619,11 +636,15 @@
     const dl = j.deadline ? 'sista dag ' + C.dshort(j.deadline) : 'sista dag okänd';
     const sc = C.scoreOf(j);
     const st = j.status || 'discovered';
-    return '<button class="row job" data-job="' + esc(j._id) + '"><span class="main"><b>' + esc(j.title || 'Okänd titel') + (j.test ? '<span class="tag">test</span>' : '') + '</b>' +
+    const tags = (j.test ? '<span class="tag">test</span>' : '') + (prepPending(j) ? '<span class="tag t-req">Beställd</span>' : '') + (isChance(j) ? '<span class="tag t-chance">Chansning</span>' : '');
+    const row = '<button class="row job" data-job="' + esc(j._id) + '"><span class="main"><b>' + esc(j.title || 'Okänd titel') + tags + '</b>' +
       '<small>' + esc([j.employer, j.city].filter(Boolean).join(' · ')) + '</small>' +
       '<small>' + esc([C.CCAT[j.category], dl].filter(Boolean).join(' · ')) + '</small>' +
       '<span class="pills left">' + (o && o.noStatus ? '' : '<span class="pill st-' + esc(st) + '">' + esc(C.JSTATL[st] || 'Hittad') + '</span>') + '<span class="pill ' + (C.PRIOC[j.priority] || '') + '">' + esc(C.PRIOL[j.priority] || 'Ej bedömd') + '</span></span></span>' +
       '<span class="score' + (sc >= 75 ? ' hi' : '') + '"><b>' + (sc >= 0 ? esc(sc) : '–') + '</b><small>/100</small></span></button>';
+    // snabb borttagning direkt i jobblistan (ett tryck, ångra i toasten)
+    if (!(o && o.del) || !canDismiss(j)) return row;
+    return '<div class="jrow">' + row + '<button class="jx" type="button" data-jdel="' + esc(j._id) + '" aria-label="Ta bort ' + esc(j.title || 'jobbet') + '">' + svg('close') + '</button></div>';
   }
   const jobSection = (title, arr, emptyTxt) => (!arr.length && !emptyTxt ? '' : card(esc(title), arr.length ? arr.map(jobRow).join('') : empty(esc(emptyTxt))));
   function empRow(e) {
@@ -671,7 +692,7 @@
   }
   function careerPulse() {
     if (!CAR.ready) return '';
-    const ct = C.careerToday(CAR.jobs);
+    const ct = C.careerToday(liveJobs());
     const parts = [];
     if (ct.wait.length) parts.push(ct.wait.length + (ct.wait.length === 1 ? ' ansökan väntar' : ' ansökningar väntar') + ' på ditt godkännande');
     if (ct.iv.length) parts.push('intervju idag');
@@ -778,17 +799,19 @@
   function viewKeJobb() {
     let h = careerGuard(); if (!CAR.ready) return h;
     const pr = [['', 'Alla'], ['high', 'Hög'], ['medium', 'Medel'], ['low', 'Låg'], ['not_eligible', 'Ej behörig']];
-    const J = CAR.jobs.filter((j) => (!ui.cprio || j.priority === ui.cprio) && (!ui.ccat || j.category === ui.ccat));
+    const J = liveJobs().filter((j) => (!ui.cprio || j.priority === ui.cprio) && (!ui.ccat || j.category === ui.ccat));
     J.sort((a, b) => { const ca = C.CLOSED[a.status] ? 1 : 0, cb = C.CLOSED[b.status] ? 1 : 0; if (ca !== cb) return ca - cb; return (C.scoreOf(b) - C.scoreOf(a)) || ((b.discoveredAt || '') > (a.discoveredAt || '') ? 1 : -1); });
     h += '<div class="filters"><div class="chips">' + pr.map((p) => '<button class="chip" data-cprio="' + p[0] + '" aria-pressed="' + (ui.cprio === p[0]) + '">' + p[1] + '</button>').join('') + '</div>' +
       '<label class="sr" for="ccat">Kategori</label><select id="ccat" class="select">' + '<option value="">Alla kategorier</option>' + C.CCATS.map((c) => '<option value="' + c[0] + '"' + (ui.ccat === c[0] ? ' selected' : '') + '>' + esc(c[1]) + '</option>').join('') + '</select></div>';
-    h += card(J.length + ' jobb', J.length ? J.map(jobRow).join('') : empty('Inga jobb matchar filtret.'), link('data-act="addjob"', 'Lägg till jobb'));
+    h += card(J.length + ' jobb', J.length ? J.map((j) => jobRow(j, { del: true })).join('') : empty('Inga jobb matchar filtret.'), link('data-act="addjob"', 'Lägg till jobb'));
+    const nd = CAR.jobs.filter((j) => j.dismissed).length;
+    if (nd) h += '<div class="center">' + link('data-act="dismissed"', 'Borttagna (' + nd + ')') + '</div>';
     return h;
   }
   function viewKeAns() {
     let h = careerGuard(); if (!CAR.ready) return h;
     const order = C.JSTAT.slice(3);
-    const J = CAR.jobs.filter((j) => order.some((s) => s[0] === j.status));
+    const J = liveJobs().filter((j) => order.some((s) => s[0] === j.status));
     if (!J.length) return h + card('', empty('Inga ansökningar ännu. När ett jobb får status "Väntar på ditt godkännande" hamnar det här.'));
     const counts = order.map((s) => [s, J.filter((j) => j.status === s[0]).length]).filter((x) => x[1]);
     h += '<div class="statusstrip">' + counts.map((x) => '<span><b>' + x[1] + '</b><small>' + esc(x[0][1]) + '</small></span>').join('') + '</div>';
@@ -1288,24 +1311,31 @@
     (added || []).forEach((x) => { if (!seen.has(key(x))) { seen.add(key(x)); out.push(x); } });
     return out;
   }
-  /* fields: bara de fält som faktiskt ändrats; addHist: nya historikrader; fn(cur) kan sätta villkor på det färska dokumentet */
+  /* fields: bara de fält som faktiskt ändrats; addHist: nya historikrader (eller fn(cur) som ger dem); fn(cur) kan sätta villkor på det färska dokumentet
+     keepOpen: true = visa jobbet igen, 'stay' = rör inte arket, annars stängs arket */
   async function writeJob(id, fields, addHist, keepOpen, fn) {
     setStatus('saving');
     try {
       const r = await Store.update('career/jobs/' + id, (cur) => {
         const extra = fn ? fn(cur) : {};
         const next = Object.assign({}, cur, fields, extra);
-        next.history = mergeHistory(cur.history, addHist);
+        next.history = mergeHistory(cur.history, typeof addHist === 'function' ? addHist(cur) : addHist);
         delete next._id;
         return next;
       });
       const next = r.data;
       applyCareerDoc('career/jobs/' + id, next);
       setStatus(ls.get(DIRTY) === '1' ? 'saving' : 'saved');
-      if (keepOpen) openJob(id); else closeSheet();
+      if (keepOpen === 'stay') { if (sheetState && sheetState.type === 'dismissed') openDismissed(); }
+      else if (keepOpen) openJob(id); else closeSheet();
       render();
       return true;
-    } catch (e) { setStatus('error'); sheetMsg('Kunde inte spara (' + ((e && (e.code || e.message)) || 'okänt fel') + '). Försök igen.'); return false; }
+    } catch (e) {
+      setStatus('error');
+      const msg = 'Kunde inte spara (' + ((e && (e.code || e.message)) || 'okänt fel') + '). Försök igen.';
+      if ($('#overlay').hidden) toast(msg); else sheetMsg(msg);
+      return false;
+    }
   }
   function openJob(id) {
     const j = jobById(id); if (!j) return;
@@ -1314,8 +1344,13 @@
     const u = safeUrl(j.url), sc = j.score || {}, rq = j.requirements || {}, st = j.status || 'discovered';
     const info = [['Arbetsgivare', j.employer], ['Ort', [j.city, j.municipality !== j.city ? j.municipality : ''].filter(Boolean).join(', ')], ['Kategori', C.CCAT[j.category]], ['Anställning', [j.employmentType, j.extent].filter(Boolean).join(', ')], ['Publicerad', j.published], ['Sista ansökningsdag', j.deadline], ['Källa', j.source], ['Senast kontrollerad', j.lastVerified ? C.dshort(j.lastVerified) : ''], ['Annonsen', j.active === false ? 'Borttagen eller utgången' : (j.active ? 'Aktiv' : '')]];
     let h = sheetHead(j.title || 'Jobb');
-    h += '<div class="pills left mb"><span class="pill st-' + esc(st) + '">' + esc(C.JSTATL[st] || 'Hittad') + '</span><span class="pill ' + (C.PRIOC[j.priority] || '') + '">' + esc(C.PRIOL[j.priority] || 'Ej bedömd') + '</span>' + (typeof sc.total === 'number' ? '<span class="pill">' + esc(sc.total) + '/100</span>' : '') + '</div>';
+    h += '<div class="pills left mb"><span class="pill st-' + esc(st) + '">' + esc(C.JSTATL[st] || 'Hittad') + '</span><span class="pill ' + (C.PRIOC[j.priority] || '') + '">' + esc(C.PRIOL[j.priority] || 'Ej bedömd') + '</span>' + (typeof sc.total === 'number' ? '<span class="pill">' + esc(sc.total) + '/100</span>' : '') + (isChance(j) ? '<span class="pill mid">Chansning</span>' : '') + '</div>';
     if (j.test) h += '<div class="banner"><span>Testpost från integrationstestet. Räknas inte i statistiken.</span></div>';
+    if (j.dismissed) h += '<div class="banner"><span>Jobbet är borttaget och visas inte i listorna.</span><button class="btn small" type="button" data-cact="restore">Återställ</button></div>';
+
+    // beställ förberedelse av ansökan (brev, CV, formulärsvar) – ett tryck, status ändras inte
+    if (canPrep(j)) h += '<div class="prep"><button class="btn wide" type="button" data-cact="prep">Förbered ansökan</button><small>Brev, CV och formulärsvar tas fram och granskas. Inget skickas.</small></div>';
+    else if (prepPending(j)) h += '<div class="prep-done" role="status"><p>Beställd ✓ – brev, CV och formulärsvar förbereds och granskas. Klart inom ca en timme (beställningar kollas varje timme kl. 08–22). Jobbet hamnar sedan under \'Väntar på ditt godkännande\'.</p><button class="link" type="button" data-cact="unprep">Ångra</button></div>';
 
     // godkännandeflödet – högst upp när det är aktuellt
     let act = '';
@@ -1352,7 +1387,7 @@
       // hela rutan är tryckbar när CV:t finns, med en tydlig knapp och pil
       h += cdoc ? '<button class="cvbox tap" type="button" data-cv="' + esc(cvm.id) + '">' + cmain + '<span class="btn small cvbtn" data-cv="' + esc(cvm.id) + '">Visa CV</span>' + svg('chev', 'chev') + '</button>' : '<div class="cvbox">' + cmain + '</div>';
     }
-    if (j.letterDraft) h += '<details class="letter"' + (st === 'awaiting_approval' ? ' open' : '') + '><summary>Utkast till personligt brev</summary><div class="letter-text">' + esc(j.letterDraft) + '</div><div class="btns"><button class="btn ghost" type="button" data-cact="copyletter">Kopiera brevet</button></div><div class="small muted">Läs igenom och ändra innan du skickar.</div></details>';
+    if (j.letterDraft) h += '<details class="letter"' + (st === 'awaiting_approval' ? ' open' : '') + '><summary>Utkast till personligt brev</summary><div class="letter-text">' + esc(j.letterDraft) + '</div>' + (reviewText(j.letterReview) ? '<div class="small muted letter-review">' + esc(reviewText(j.letterReview)) + '</div>' : '') + '<div class="btns"><button class="btn ghost" type="button" data-cact="copyletter">Kopiera brevet</button></div><div class="small muted">Läs igenom och ändra innan du skickar.</div></details>';
     if (typeof sc.total === 'number') {
       h += '<div class="sec-title">Bedömning: ' + esc(sc.total) + '/100 · ' + esc(C.PRIOL[j.priority] || '') + '</div>';
       h += [['Relevans', sc.relevance, 30], ['Behörighet utan examen', sc.eligibility, 25], ['Långsiktigt värde', sc.longTerm, 20], ['Kompetens och nätverk', sc.skills, 15], ['Geografi', sc.geo, 10]].map((r) => '<div class="scorebar"><span>' + r[0] + '</span><span class="bar"><i style="width:' + C.pct(+r[1] || 0, r[2]) + '%"></i></span><span class="tnum">' + esc(r[1] == null ? '–' : r[1]) + ' / ' + r[2] + '</span></div>').join('');
@@ -1371,6 +1406,7 @@
       fieldHtml({ k: 'notes', l: 'Anteckningar', t: 'textarea' }, j.notes) + formBtns(false, 'Stäng') + '</form></details>';
     const hist = (j.history || []).slice().reverse().slice(0, 12);
     if (hist.length) h += '<div class="sec-title">Historik</div><ol class="hist">' + hist.map((x) => '<li><span class="muted">' + esc(C.dshort(x.at)) + ' · ' + esc(x.by === 'adam' ? 'du' : (x.by || '')) + '</span> ' + esc([C.JSTATL[x.status], x.note].filter(Boolean).join(': ')) + '</li>').join('') + '</ol>';
+    if (!j.dismissed && canDismiss(j)) h += '<button class="btn danger wide jdel" type="button" data-cact="dismiss">Ta bort</button>';
     if ($('#overlay').hidden) showSheet(h, 'Jobb'); else { $('#sheet').innerHTML = '<div class="grab" aria-hidden="true"></div>' + h; $('#sheet').scrollTop = keepScroll; }
   }
   function saveJob() {
@@ -1401,6 +1437,20 @@
       try { navigator.clipboard.writeText(j.letterDraft || '').then(() => { el.textContent = 'Kopierat'; }, fail); } catch (e) { fail(); }
       return;
     }
+    if (a === 'prep') {
+      if (!canPrep(j)) return;
+      el.disabled = true;
+      const ok = await writeJob(j._id, { prepRequested: true, prepRequestedAt: now, updatedAt: now }, (cur) => [{ at: now, by: 'adam', status: cur.status || 'discovered', note: 'Ansökan beställd av Adam' }], true);
+      if (ok) toast('Ansökan är beställd'); else el.disabled = false;
+      return;
+    }
+    if (a === 'unprep') {
+      const ok = await writeJob(j._id, { prepRequested: false, updatedAt: now }, (cur) => [{ at: now, by: 'adam', status: cur.status || 'discovered', note: 'Beställning ångrad av Adam' }], true);
+      if (ok) toast('Beställningen är ångrad');
+      return;
+    }
+    if (a === 'dismiss') { dismissJob(j._id, false); return; }
+    if (a === 'restore') { restoreJob(j._id, true); return; }
     if (a === 'approve') {
       if (!approveArmed) { approveArmed = true; el.textContent = 'Tryck igen: jag godkänner'; el.classList.add('armed'); return; }
       approveArmed = false;
@@ -1414,6 +1464,27 @@
         (cur) => ({ reviewedAt: cur.reviewedAt || today, submittedAt: cur.submittedAt || today }));
       if (ok) toast('Markerad som inskickad');
     }
+  }
+  /* ta bort = mjuk borttagning (dismissed), raden ligger kvar så att den dagliga sökningen inte lägger till jobbet igen */
+  async function dismissJob(id, fromList) {
+    const j = jobById(id); if (!j || !canDismiss(j)) return;
+    const now = new Date().toISOString();
+    const ok = await writeJob(id, { dismissed: true, dismissedAt: now, updatedAt: now }, (cur) => [{ at: now, by: 'adam', status: cur.status || 'discovered', note: 'Borttaget av Adam' }], fromList ? 'stay' : false,
+      (cur) => { if (cur.submittedAt || AFTER_SUBMIT[cur.status]) { const e = new Error('Inskickade ansökningar kan inte tas bort'); throw e; } return {}; });
+    if (ok) toast('Jobbet togs bort', () => restoreJob(id, false));
+  }
+  async function restoreJob(id, keep) {
+    const now = new Date().toISOString();
+    const ok = await writeJob(id, { dismissed: false, updatedAt: now }, (cur) => [{ at: now, by: 'adam', status: cur.status || 'discovered', note: 'Återställt av Adam' }], keep ? true : 'stay');
+    if (ok) toast('Jobbet är återställt');
+  }
+  function openDismissed() {
+    const D = CAR.jobs.filter((j) => j.dismissed).sort((a, b) => ((b.dismissedAt || '') > (a.dismissedAt || '') ? 1 : -1));
+    sheetState = { type: 'dismissed' };
+    let h = sheetHead('Borttagna jobb');
+    h += '<p class="small muted mb">Borttagna jobb visas inte i listorna och läggs inte till igen av den dagliga sökningen.</p>';
+    h += D.length ? '<div class="dlist">' + D.map((j) => '<div class="row"><span class="main"><b>' + esc(j.title || 'Okänd titel') + '</b><small>' + esc([j.employer, j.city, j.dismissedAt ? 'borttaget ' + C.dshort(String(j.dismissedAt).slice(0, 10)) : ''].filter(Boolean).join(' · ')) + '</small></span><button class="btn small ghost" type="button" data-jrestore="' + esc(j._id) + '">Återställ</button></div>').join('') + '</div>' : empty('Inga borttagna jobb.');
+    if ($('#overlay').hidden) showSheet(h, 'Borttagna jobb'); else { $('#sheet').innerHTML = '<div class="grab" aria-hidden="true"></div>' + h; }
   }
   function openJobAdd() {
     sheetState = { type: 'jobadd' }; submitArmed = false;
@@ -1436,7 +1507,7 @@
     sheetState = { type: 'emp', id };
     const u = safeUrl(e.careerUrl);
     const rows = [['Bransch', e.industry], ['Ort', e.city], ['Relevanta avdelningar', (e.departments || []).join(', ')], ['Spontanansökan', e.spontaneous ? (e.spontaneousReason || 'Föreslagen') : ''], ['Senast sett jobb', e.lastJobSeen ? C.dshort(e.lastJobSeen) : ''], ['Jobb sedda', e.jobsSeen]];
-    const jobs = CAR.jobs.filter((j) => j.employerId === id);
+    const jobs = liveJobs().filter((j) => j.employerId === id);
     const html = sheetHead(e.name || id) + '<div class="kv">' + rows.filter((r) => r[1]).map((r) => '<div><small>' + esc(r[0]) + '</small><b>' + esc(r[1]) + '</b></div>').join('') + '</div>' +
       (u ? '<div class="btns"><a class="btn ghost" href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">Karriärsida ' + svg('ext') + '</a></div>' : '') +
       (jobs.length ? '<div class="sec-title">Jobb hos arbetsgivaren</div>' + jobs.map(jobRow).join('') : '') +
@@ -1522,17 +1593,28 @@
   }
 
   /* ---------- toast ---------- */
-  let toastT = null;
-  function toast(t) { const el = $('#toast'); if (!el) return; el.textContent = t; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 1800); }
+  let toastT = null, toastUndo = null;
+  /* undo: valfri funktion – då visas "Ångra" i toasten i ca 6 sekunder */
+  function toast(t, undo) {
+    const el = $('#toast'); if (!el) return;
+    toastUndo = typeof undo === 'function' ? undo : null;
+    if (toastUndo) { el.innerHTML = '<span>' + esc(t) + '</span><button class="toast-act" type="button" data-undo="1">Ångra</button>'; el.classList.add('act'); }
+    else { el.textContent = t; el.classList.remove('act'); }
+    el.classList.add('on'); clearTimeout(toastT);
+    toastT = setTimeout(() => { el.classList.remove('on', 'act'); toastUndo = null; }, toastUndo ? 6000 : 1800);
+  }
 
   /* ---------- klick ---------- */
   document.addEventListener('click', (e) => {
     if (!appVisible) return;
-    const el = e.target.closest('[data-tab],[data-go],[data-seg],[data-sub],[data-act],[data-add],[data-edit],[data-done],[data-day],[data-week],[data-rec],[data-month],[data-book],[data-page],[data-cprio],[data-job],[data-cact],[data-emp],[data-cv],[data-cvcopy],[data-pkg],[data-pkgcopy],[data-type],[data-close],[data-del],[data-tt],[data-theme-set],#overlay');
+    const el = e.target.closest('[data-tab],[data-go],[data-seg],[data-sub],[data-act],[data-add],[data-edit],[data-done],[data-day],[data-week],[data-rec],[data-month],[data-book],[data-page],[data-cprio],[data-job],[data-cact],[data-emp],[data-cv],[data-cvcopy],[data-pkg],[data-pkgcopy],[data-type],[data-close],[data-del],[data-tt],[data-theme-set],[data-undo],[data-jdel],[data-jrestore],#overlay');
     if (!el) return;
     const d = el.dataset;
     if (el.id === 'overlay') { if (e.target === el) closeSheet(); return; }
     if (d.close) { closeSheet(); return; }
+    if (d.undo) { const fn = toastUndo; toastUndo = null; clearTimeout(toastT); $('#toast').classList.remove('on', 'act'); if (fn) fn(); return; }
+    if (d.jdel) { dismissJob(d.jdel, true); return; }
+    if (d.jrestore) { restoreJob(d.jrestore, false); return; }
     if (d.tab) {
       if (d.tab === ui.tab) { // tryck på aktiv flik: tillbaka till toppnivå
         if (ui.tab === 'ke') ui.keSub = '';
@@ -1554,6 +1636,7 @@
       else if (a === 'addjob') openJobAdd();
       else if (a === 'report') openReport();
       else if (a === 'cvlist') openCvList();
+      else if (a === 'dismissed') openDismissed();
       else if (a === 'lockNow') { closeSheet(); Auth.lockNow(); }
       else if (a === 'signOut') { closeSheet(); signOut(); }
       else if (a === 'changePin') { closeSheet(); Auth.changePin(); }
@@ -1646,6 +1729,7 @@
     if (ev.path === 'career' || ev.path.indexOf('career/') === 0) {
       applyCareerDoc(ev.path, ev.data);
       if (sheetState && sheetState.type === 'job' && ev.path === 'career/jobs/' + sheetState.id && !$('#overlay').hidden && !document.activeElement.closest('#jobForm')) openJob(sheetState.id);
+      if (sheetState && sheetState.type === 'dismissed' && ev.path.indexOf('career/jobs/') === 0 && !$('#overlay').hidden) openDismissed();
       render(); return;
     }
     if (ev.path.indexOf('cv/') === 0) {

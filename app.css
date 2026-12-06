@@ -476,3 +476,25 @@ button.cvbox.tap { width: 100%; text-align: left; color: var(--ink); border: 1px
 button.cvbox.tap:active { transform: scale(.99); }
 .cvbox .cvbtn { flex: none; }
 .cvbox .chev { margin-left: -4px; }
+
+/* ---------- jobb: beställ förberedelse, ta bort, taggar ---------- */
+.prep { margin: 6px 0 10px; display: flex; flex-direction: column; gap: 6px; }
+.prep small { color: var(--muted); font-size: 13px; text-align: center; }
+.prep-done { background: color-mix(in srgb, var(--good) 9%, var(--surface)); border: 1px solid color-mix(in srgb, var(--good) 32%, transparent); border-radius: 16px; padding: 12px 14px 6px; margin: 6px 0 10px; }
+.prep-done p { margin: 0; font-size: 14.5px; color: var(--ink2); line-height: 1.45; }
+.prep-done .link { min-height: 36px; padding: 0; color: var(--muted); font-size: 13.5px; text-decoration: underline; text-underline-offset: 2px; }
+.tag.t-req { border-color: color-mix(in srgb, var(--good) 45%, transparent); color: var(--good); }
+.tag.t-chance { border-color: color-mix(in srgb, var(--warn) 45%, transparent); color: var(--warn); }
+.letter-review { margin-top: 8px; font-style: italic; overflow-wrap: anywhere; }
+.jdel { margin-top: 18px; }
+.jrow { display: flex; align-items: flex-start; border-top: 1px solid var(--line); min-width: 0; }
+.jrow > .row { border-top: 0; flex: 1; }
+.card-head + .jrow, .jrow:first-child { border-top: 0; }
+.jx { flex: none; width: 34px; height: 34px; margin: 9px -8px 0 4px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); opacity: .7; }
+.jx .ic { width: 15px; height: 15px; }
+.jx:hover, .jx:focus-visible { opacity: 1; color: var(--crit); background: color-mix(in srgb, var(--crit) 10%, transparent); }
+.dlist .row:first-child { border-top: 0; }
+.toast.act { display: flex; align-items: center; gap: 14px; padding: 6px 6px 6px 16px; }
+.toast.act.on { pointer-events: auto; }
+.toast-act { color: var(--bg); background: color-mix(in srgb, var(--bg) 18%, transparent); font-weight: 700; font-size: 14px; min-height: 36px; padding: 0 14px; border-radius: 99px; }
+.toast-act:active { background: color-mix(in srgb, var(--bg) 30%, transparent); }
