@@ -557,3 +557,17 @@ details.inact > p { margin: 8px 0 2px; }
 .research .list li { color: var(--ink2); }
 @media (max-width: 360px) { .fit-cols { grid-template-columns: minmax(0, 1fr); } }
 .empsec.research { margin-bottom: 10px; }
+
+/* Rörliga utgifter */
+.sp-warn { display: grid; gap: 6px; margin: 12px 0 4px; }
+.sp-w { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; padding: 9px 11px; border-radius: 12px; background: color-mix(in srgb, var(--warn) 9%, var(--surface)); }
+.sp-w.hi { background: color-mix(in srgb, var(--crit) 9%, var(--surface)); }
+.sp-w .pill { flex: none; }
+.sp-cat .main { min-width: 0; flex: 1; }
+.sp-cat .bar { margin: 6px 0 0; }
+.sp-trend { display: flex; gap: 6px; align-items: stretch; height: 118px; margin: 8px 0 4px; }
+.sp-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 3px; }
+.sp-col i { display: block; width: 100%; max-width: 34px; border-radius: 6px 6px 2px 2px; background: var(--c-life); }
+.sp-col.cur i { background: var(--gold); }
+.sp-col small { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sp-col.cur small:last-child { color: var(--ink); font-weight: 600; }

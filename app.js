@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261206b';
+  const APP_VERSION = '20261209a';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -902,6 +902,28 @@
   }
 
   const monthName = (s) => { const p = s.split('-'); return new Date(+p[0], +p[1] - 1, 1).toLocaleDateString('sv-SE', { month: 'long' }); };
+  /* Rörliga utgifter: enskilda köp, jämförelse med förra månaden och varningar */
+  function spendCard(ym, life) {
+    const M = C.spendMonth(ym, life), shortM = (s) => monthName(s).slice(0, 3);
+    let b = '<div class="grid2"><div class="num"><small>Lagt i ' + esc(monthName(ym)) + '</small><b>' + kr(M.total) + '</b></div><div class="num"><small>Lagt i ' + esc(monthName(M.prevYm)) + '</small><b>' + kr(M.prevTotal) + '</b></div></div>';
+    if (M.prevTotal > 0 && M.total > 0) {
+      const d = M.total - M.prevTotal;
+      b += '<div class="small muted">' + (d === 0 ? 'Samma som förra månaden.' : (d > 0 ? kr(d) + ' mer' : kr(-d) + ' mindre') + ' än förra månaden.') + '</div>';
+    }
+    if (M.total > 0) b += '<div class="small muted">Extra, sådant du hade klarat dig utan: ' + kr(M.extra) + (life > 0 ? ' · ' + Math.round(M.total / life * 100) + ' % av vardag och fickpengar' : '') + '</div>';
+    if (M.warn.length) b += '<div class="sp-warn">' + M.warn.map((w) => '<div class="sp-w ' + w.lvl + '"><span class="pill ' + w.lvl + '">' + (w.lvl === 'hi' ? 'Varning' : 'Obs') + '</span><span>' + esc(w.txt) + '</span></div>').join('') + '</div>';
+    if (M.cats.length) {
+      b += '<div class="sec-title">Per kategori</div>' + M.cats.map((c) => {
+        const sub = [c.prev ? 'förra månaden ' + kr(c.prev) : 'inget förra månaden', c.limit ? 'gräns ' + kr(c.limit) : ''].filter(Boolean).join(' · ');
+        return '<div class="row static sp-cat"><span class="main"><b>' + esc(c.label) + '</b><small>' + esc(sub) + '</small><span class="bar"><i style="width:' + C.pct(c.sum, c.limit || M.total) + '%' + (c.limit && c.sum > c.limit ? ';background:var(--crit)' : '') + '"></i></span></span><span class="amt">' + kr(c.sum) + '</span></div>';
+      }).join('');
+    }
+    const tr = C.spendTrend(ym, 6), mx = Math.max.apply(null, tr.map((t) => t.total));
+    if (mx > 0) b += '<div class="sec-title">Senaste 6 månaderna</div><div class="sp-trend" role="img" aria-label="' + esc(tr.map((t) => monthName(t.ym) + ' ' + kr(t.total)).join(', ')) + '">' + tr.map((t) => '<span class="sp-col' + (t.ym === ym ? ' cur' : '') + '"><small>' + (t.total ? esc(Math.round(t.total).toLocaleString('sv-SE')) : '') + '</small><i style="height:' + Math.max(t.total ? 4 : 0, Math.round(t.total / mx * 100)) + '%"></i><small>' + esc(shortM(t.ym)) + '</small></span>').join('') + '</div>';
+    b += '<div class="sec-title">Köp i ' + esc(monthName(ym)) + '</div>' + (M.list.length ? M.list.map((x) => '<button class="row" data-edit="spend:' + esc(x.id) + '"><span class="main"><b>' + esc(x.name) + exTag(x) + '</b><small>' + esc(C.dshort(x.date)) + ' · ' + esc(C.SPCAT[x.cat] || 'Övrigt') + (x.kind === 'extra' ? ' · extra' : '') + (x.note ? ' · ' + esc(x.note) : '') + '</small></span><span class="amt">' + kr(x.amount) + '</span></button>').join('') : empty('Inga köp inlagda för ' + esc(monthName(ym)) + '. Lägg in dem här, eller berätta för Claude vad du har köpt.'));
+    b += '<div class="btns"><button class="btn ghost" data-add="spend">Lägg till köp</button><button class="btn ghost" data-edit="spendlim:l">Gränser</button></div>';
+    return card('Rörliga utgifter', b);
+  }
   function viewKeEkonomi() {
     const ym = ui.month, E = C.econMonth(ym), P = S.pay, B = S.buffer, PO = E.PO, R = E.R, Rcur = E.Rcur, A = E.A;
     const label = new Date(E.y, E.mo, 1).toLocaleDateString('sv-SE', { month: 'long', year: 'numeric' });
@@ -940,6 +962,8 @@
     h += card('Buffert', '<div><b class="big md">' + kr(B.saved) + '</b> <span class="muted">av ' + kr(B.target) + '</span></div><div class="bar"><i style="width:' + C.pct(B.saved, B.target) + '%"></i></div>' +
       '<div class="small muted">' + (E.remaining <= 0 ? 'Målet är nått.' : (A.buf > 0 ? 'Med lönen i ' + esc(monthName(ym)) + ' (' + kr(A.buf) + ' till buffert) är du framme om ungefär ' + Math.ceil(E.remaining / A.buf) + ' löner.' : 'Lägg in lön eller pass så räknar jag ut när du är framme.')) + '</div>', link('data-edit="buffer:b"', 'Uppdatera'));
     h += card('Investeringar', '<div><b class="big md">' + kr(B.invested) + '</b> <span class="muted">investerat hittills</span></div><div class="small muted note">Planerat av lönen i ' + esc(monthName(ym)) + ': ' + kr(A.inv) + ' i indexfonder och aktier.</div>', link('data-edit="buffer:b"', 'Uppdatera'));
+
+    h += spendCard(ym, A.life);
 
     const groups = C.GROUPS.filter((g) => S.fixed.some((f) => f.group === g));
     const subs = E.fx.filter((f) => f.group === 'Abonnemang');
@@ -1215,6 +1239,12 @@
       { k: 'group', l: 'Typ', t: 'select', o: C.GROUPS.map((g) => [g, g]) },
       { k: 'from', l: 'Börjar dras (valfritt)', t: 'date' }],
       def: () => ({ name: '', amount: '', day: '', group: 'Abonnemang', from: '' }) },
+    spend: { coll: 'spend', label: 'Köp', fields: [
+      { k: 'name', l: 'Vad köpte du', t: 'text', req: 1, ph: 'Solarium, lunch, tröja' }, { k: 'amount', l: 'Belopp (kr)', t: 'number', half: 1 }, { k: 'date', l: 'Datum', t: 'date', half: 1 },
+      { k: 'cat', l: 'Kategori', t: 'select', o: C.SPCATS }, { k: 'kind', l: 'Behövde du det?', t: 'select', o: C.SPKINDS },
+      { k: 'note', l: 'Anteckning (valfritt)', t: 'text' }],
+      def: () => ({ name: '', amount: '', date: todayStr(), cat: 'ovrigt', kind: 'behov', note: '', src: 'app' }) },
+    spendlim: { single: 'spendLimits', label: 'Gränser', title: 'Gräns per månad och kategori', fields: C.SPCATS.map((c) => ({ k: c[0], l: c[1] + ' (kr, 0 = ingen gräns)', t: 'number' })) },
     wish: { coll: 'wishes', label: 'Önskan', fields: [
       { k: 'name', l: 'Vad vill du köpa eller göra', t: 'text', req: 1 }, { k: 'cost', l: 'Kostnad (kr)', t: 'number', half: 1 }, { k: 'prio', l: 'Prioritet', t: 'select', o: [['1', 'Först'], ['2', 'Sen'], ['3', 'Kanske']], num: 1, half: 1 },
       { k: 'why', l: 'Vad ger det dig? Är det värt det?', t: 'text' }],
@@ -1264,7 +1294,7 @@
       { k: 'i2', l: 'Investera (%) efter målet', t: 'number' }] },
     rec: { single: 'rec', label: 'Veckomål för inspelning', fields: [{ k: 'target', l: 'Antal sångvideor per vecka', t: 'number' }] }
   };
-  const ADD_ORDER = ['event', 'todo', 'remind', 'income', 'fixed', 'wish', 'goal'];
+  const ADD_ORDER = ['event', 'todo', 'remind', 'spend', 'income', 'fixed', 'wish', 'goal'];
 
   let sheetState = null, delArmed = false, submitArmed = false, approveArmed = false, lastFocus = null;
   function fieldHtml(f, v) {
@@ -1793,7 +1823,7 @@
   function plusAction() {
     const t = ui.tab;
     if (t === 'hem') { openSheet('event', undefined, { date: ui.hemSeg === 'vecka' ? ui.day : todayStr() }); return; }
-    if (t === 'ke') { if (ui.keSeg === 'ekonomi') openSheet('fixed'); else openJobAdd(); return; }
+    if (t === 'ke') { if (ui.keSeg === 'ekonomi') openSheet('spend'); else openJobAdd(); return; }
     if (t === 'halsa') { if (ui.halsaSeg === 'gym') openSheet('workout'); else if (ui.halsaSeg === 'somn') openSheet('sleep'); else if (ui.book) openSheet('bnote', undefined, { bookId: ui.book }); else openSheet('book'); return; }
     if (t === 'musik') { openSheet('mplan'); return; }
     if (t === 'mal') { openSheet(ui.malSeg === 'mal' ? 'goal' : ui.malSeg === 'todo' ? 'todo' : 'remind'); }

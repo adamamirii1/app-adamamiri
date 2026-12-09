@@ -35,7 +35,8 @@
   /* ---------- state: samma form som gamla appen ---------- */
   C.normalize = function (s) {
     s = s && typeof s === 'object' ? s : {};
-    ['events', 'tasks', 'income', 'fixed', 'wishes', 'goals', 'ach', 'mplans', 'mig', 'books', 'bnotes', 'workouts', 'lifts', 'payins'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+    ['events', 'tasks', 'income', 'fixed', 'wishes', 'goals', 'ach', 'mplans', 'mig', 'books', 'bnotes', 'workouts', 'lifts', 'payins', 'spend'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+    if (!s.spendLimits || typeof s.spendLimits !== 'object' || Array.isArray(s.spendLimits)) s.spendLimits = {};
     s.buffer = s.buffer || { target: 0, saved: 0, monthly: 0 };
     s.rec = s.rec || { target: 3, log: [] };
     s.sleep = s.sleep || { wake: '07:00', hours: 8, prep: 60, range: 60 };
@@ -214,6 +215,39 @@
     const fx = C.fixedActive(endStr), fixedSum = C.sum(fx, 'amount'), A = C.alloc(PO.net, fixedSum);
     const B = S.buffer, remaining = Math.max(0, (+B.target || 0) - (+B.saved || 0));
     return { ym, y, mo, endStr, PO, R: PO.R, Rcur, pd, npd, fx, fixedSum, A, remaining };
+  };
+  /* ---------- rörliga utgifter (enskilda köp) ---------- */
+  C.SPCATS = [['mat', 'Mat och livsmedel'], ['ute', 'Restaurang, café och take away'], ['skonhet', 'Skönhet och hygien'], ['klader', 'Kläder och skor'], ['noje', 'Nöje och fritid'], ['transport', 'Transport och resor'], ['prylar', 'Prylar och teknik'], ['halsa', 'Hälsa och träning'], ['present', 'Presenter'], ['ovrigt', 'Övrigt']];
+  C.SPCAT = C.SPCATS.reduce((o, c) => { o[c[0]] = c[1]; return o; }, {});
+  C.SPKINDS = [['behov', 'Behövde det'], ['extra', 'Extra, hade klarat mig utan']];
+  C.spendIn = (ym) => S.spend.filter((x) => typeof x.date === 'string' && x.date.slice(0, 7) === ym);
+  /* Månadens rörliga utgifter jämfört med månaden innan, plus varningar */
+  C.spendMonth = function (ym, lifeBudget) {
+    const list = C.spendIn(ym).slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    const prevYm = C.prevYm(ym), prev = C.spendIn(prevYm);
+    const total = C.sum(list, 'amount'), prevTotal = C.sum(prev, 'amount');
+    const extra = C.sum(list.filter((x) => x.kind === 'extra'), 'amount');
+    const byCat = {}, prevByCat = {};
+    list.forEach((x) => { const c = C.SPCAT[x.cat] ? x.cat : 'ovrigt'; byCat[c] = (byCat[c] || 0) + (+x.amount || 0); });
+    prev.forEach((x) => { const c = C.SPCAT[x.cat] ? x.cat : 'ovrigt'; prevByCat[c] = (prevByCat[c] || 0) + (+x.amount || 0); });
+    const cats = Object.keys(byCat).sort((a, b) => byCat[b] - byCat[a]).map((c) => ({ cat: c, label: C.SPCAT[c], sum: byCat[c], prev: prevByCat[c] || 0, limit: +S.spendLimits[c] || 0 }));
+    const warn = [];
+    const life = +lifeBudget || 0;
+    if (life > 0 && total > life) warn.push({ lvl: 'hi', txt: 'Du har lagt ' + kr(total) + ' på rörliga utgifter, mer än de ' + kr(life) + ' som är planerade till vardag och fickpengar.' });
+    else if (life > 0 && total >= life * 0.8) warn.push({ lvl: 'mid', txt: 'Du har använt ' + Math.round(total / life * 100) + ' % av månadens vardag och fickpengar (' + kr(life) + ').' });
+    cats.forEach((c) => {
+      if (c.limit > 0 && c.sum > c.limit) warn.push({ lvl: 'hi', txt: c.label + ': ' + kr(c.sum) + ', över din gräns på ' + kr(c.limit) + '.' });
+      else if (c.limit > 0 && c.sum >= c.limit * 0.8) warn.push({ lvl: 'mid', txt: c.label + ': ' + kr(c.sum) + ' av gränsen ' + kr(c.limit) + '.' });
+      if (c.prev > 0 && c.sum >= c.prev * 1.5 && c.sum - c.prev >= 200) warn.push({ lvl: 'mid', txt: c.label + ' har ökat från ' + kr(c.prev) + ' förra månaden till ' + kr(c.sum) + '.' });
+    });
+    if (total >= 500 && extra / total > 0.5) warn.push({ lvl: 'mid', txt: Math.round(extra / total * 100) + ' % av det du lagt den här månaden är extra, sådant du hade klarat dig utan.' });
+    return { ym, list, total, prevYm, prevTotal, extra, cats, warn };
+  };
+  /* summa rörliga utgifter för de n senaste månaderna fram till ym */
+  C.spendTrend = function (ym, n) {
+    const out = []; let m = ym;
+    for (let i = 0; i < n; i++) { out.unshift({ ym: m, total: C.sum(C.spendIn(m), 'amount') }); m = C.prevYm(m); }
+    return out;
   };
   /* Nästa lönedag från idag (den 25:e, eller bankdagen före) */
   C.nextPayday = function (now) {
