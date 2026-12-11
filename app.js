@@ -16,7 +16,7 @@
   /* ---------- tillstånd ---------- */
   let S = null, loaded = false;
   const CAR = { meta: null, jobs: [], emps: [], reps: [], ready: false, err: '' };
-  const TT = { latest: null, daily: [], err: '', loading: false };
+  const TT = { latest: null, daily: [], status: null, err: '', loading: false };
   const CVS = { list: [], ready: false, err: '' }; // cv/<id>-dokument (CV-versioner)
   const todayStr = () => ymd(new Date());
   const ui = Object.assign({
@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261209a';
+  const APP_VERSION = '20261211a';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -541,8 +541,10 @@
   async function loadTikTok() {
     TT.loading = true;
     try {
-      const [latest, daily] = await Promise.all([Store.get('tiktok/latest'), Store.list('tiktok/daily/')]);
-      TT.latest = latest; TT.daily = daily.map((r) => r.data).filter((d) => d && isYmd(d.date)).sort(C.byField('date'));
+      const [latest, daily, status] = await Promise.all([Store.get('tiktok/latest'), Store.list('tiktok/daily/'), Store.get('tiktok/status').catch(() => null)]);
+      TT.latest = latest && typeof latest === 'object' ? latest : null;
+      TT.daily = (Array.isArray(daily) ? daily : []).map((r) => r && r.data).filter((d) => d && isYmd(d.date)).sort(C.byField('date'));
+      TT.status = status && typeof status === 'object' ? status : null;
       TT.err = '';
     } catch (e) { console.warn(e); TT.err = 'Kunde inte hämta TikTok-statistiken just nu.'; }
     TT.loading = false;
@@ -614,6 +616,7 @@
     ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
     coin: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v9M9.5 10a2.5 2 0 0 1 2.5-1.5c1.5 0 2.5.8 2.5 1.8s-1 1.5-2.5 1.7-2.5.7-2.5 1.8 1 1.7 2.5 1.7a2.5 2 0 0 0 2.5-1.5"/>',
+    snooze: '<path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4.5v4h-4"/><path d="M12 8v4.2l2.8 1.8"/>',
     brief: '<rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M3 12.5h18"/>'
   };
   const svg = (k, cls) => '<svg class="ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[k] + '</svg>';
@@ -701,52 +704,6 @@
     }
     return null;
   }
-  function heroCard() {
-    const nn = nowNext();
-    if (!nn) return '<section class="hero empty-hero"><span class="eyebrow">Nästa</span><div class="hero-title">Inget inplanerat den närmaste veckan</div>' + link('data-add="event"', 'Lägg till pass eller händelse') + '</section>';
-    const e = nn.e, n = new Date();
-    const nowM = n.getHours() * 60 + n.getMinutes();
-    let when;
-    if (nn.kind === 'Nu') when = 'Slutar ' + esc(e.end) + ' · ' + inMin(C.toMin(e.end) - nowM) + ' kvar';
-    else if (nn.today) when = 'Idag ' + esc(e.start) + (e.end ? '–' + esc(e.end) : '') + ' · om ' + inMin(C.toMin(e.start) - nowM);
-    else when = esc(dayName(nn.d)) + ' ' + esc(e.start) + (e.end ? '–' + esc(e.end) : '');
-    return '<button class="hero" data-edit="event:' + esc(e.id) + '"><span class="eyebrow"><i class="dot c-' + esc(e.cat) + '"></i>' + nn.kind + ' · ' + esc(C.CATS[e.cat] || '') + '</span>' +
-      '<span class="hero-title">' + esc(e.title) + '</span><span class="hero-when">' + when + '</span>' + (e.place ? '<span class="hero-place">' + esc(e.place) + '</span>' : '') + '</button>';
-  }
-  function topTasks() {
-    const now = new Date(), today = todayStr();
-    const all = C.dayTasks('remind', now, 0).concat(C.dayTasks('todo', now, 0)).filter((t) => !t.done);
-    all.sort((a, b) => {
-      const ao = a.due && a.due < today ? 0 : 1, bo = b.due && b.due < today ? 0 : 1;
-      if (ao !== bo) return ao - bo;
-      const ad = a.due === today ? 0 : 1, bd = b.due === today ? 0 : 1;
-      if (ad !== bd) return ad - bd;
-      if ((a.prio || 2) !== (b.prio || 2)) return (a.prio || 2) - (b.prio || 2);
-      return (a.time || '99') < (b.time || '99') ? -1 : 1;
-    });
-    return all;
-  }
-  function careerPulse() {
-    if (!CAR.ready) return '';
-    // utgångna/borttagna annonser räknas inte som möjligheter (intervjuer räknas alltid)
-    const ct = C.careerToday(liveJobs()), ca = C.careerToday(liveJobs().filter((j) => !notOpportunity(j)));
-    ct.wait = ca.wait; ct.dl = ca.dl;
-    const parts = [];
-    if (ct.wait.length) parts.push(ct.wait.length + (ct.wait.length === 1 ? ' ansökan väntar' : ' ansökningar väntar') + ' på ditt godkännande');
-    if (ct.iv.length) parts.push('intervju idag');
-    const dls = ct.wait.concat(ct.dl).filter((j) => isYmd(j.deadline) && j.deadline >= todayStr()).map((j) => j.deadline).sort();
-    if (dls.length) parts.push('deadline ' + C.dshort(dls[0]));
-    const txt = parts.length ? parts.join(' · ') : 'Inget som väntar på dig just nu';
-    return '<button class="pulse" data-go="ke:oversikt"><span class="pulse-ic">' + svg('brief') + '</span><span class="main"><small>Karriär</small><b>' + esc(txt.charAt(0).toUpperCase() + txt.slice(1)) + '</b></span>' + svg('chev', 'chev') + '</button>';
-  }
-  function moneyPulse() {
-    const np = C.nextPayday();
-    const PO = C.payoutFor(np.ym);
-    const d = np.date.toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' });
-    const days = Math.round((parse(ymd(np.date)) - parse(todayStr())) / 864e5);
-    const txt = PO.net > 0 ? '≈ ' + kr(PO.net) + ' efter skatt' : 'Inga pass inlagda för månaden innan';
-    return '<button class="pulse" data-go="ke:ekonomi"><span class="pulse-ic">' + svg('coin') + '</span><span class="main"><small>Lön ' + esc(d) + (days === 0 ? ' · idag' : ' · om ' + days + (days === 1 ? ' dag' : ' dagar')) + '</small><b>' + esc(txt) + '</b></span>' + svg('chev', 'chev') + '</button>';
-  }
   function sleepMini(d, label) {
     const p = C.sleepPlan(d);
     const flags = (p.short ? '<span class="pill hi">Kort natt</span>' : '') + (p.forced ? '<span class="pill mid">Tidig morgon</span>' : '') + (p.off && !p.short ? '<span class="pill mid">Avviker från din vanliga tid</span>' : '');
@@ -755,18 +712,320 @@
     return '<button class="sleep" data-go="halsa:somn"><span class="eyebrow">' + svg('moon') + esc(label) + '</span><span class="sleep-nums"><span><small>Lägg dig</small><b>' + p.bed + '</b></span><span class="arrow">→</span><span><small>Vakna</small><b>' + p.wake + '</b></span><span><small>Sömn</small><b>' + fmtH(p.hrs) + '</b></span></span>' +
       '<span class="small muted">' + why + '</span>' + (flags ? '<span class="pills left">' + flags + '</span>' : '') + '</button>';
   }
-  function viewHemIdag() {
+  /* ---------- Hem: små hjälpare för den stora hemskärmen ---------- */
+  const reduceMotion = () => { try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } };
+  const numOr = function () { for (let i = 0; i < arguments.length; i++) { const v = arguments[i]; if (v === null || v === undefined || v === '' || typeof v === 'boolean') continue; const n = Number(v); if (isFinite(n)) return n; } return null; };
+  /* tal som räknas upp när kortet visas (bara större tal; text i DOM är alltid slutvärdet) */
+  const cnt = (n, txt, fmt) => '<span class="mono" data-count="' + esc(Math.round(n)) + '" data-fmt="' + (fmt || 'int') + '">' + (txt == null ? esc(numFmt(n)) : txt) + '</span>';
+  const fmtCount = (n, fmt) => (fmt === 'kr' ? kr(n) : numFmt(n));
+  function countUp(root) {
+    if (reduceMotion()) return;
+    const els = (root || document).querySelectorAll('[data-count]');
+    const list = [];
+    Array.prototype.forEach.call(els, (el) => { const to = +el.dataset.count; if (isFinite(to) && Math.abs(to) >= 50) list.push({ el, to, fmt: el.dataset.fmt, txt: el.textContent }); });
+    if (!list.length) return;
+    const t0 = performance.now(), dur = 700;
+    list.forEach((x) => { x.el.textContent = fmtCount(0, x.fmt); });
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      list.forEach((x) => { if (!document.body.contains(x.el)) return; x.el.textContent = k >= 1 ? x.txt : fmtCount(x.to * e, x.fmt); });
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+  const lab = (txt, extra) => '<span class="lab">' + txt + (extra || '') + '</span>';
+  const shortDay = (d) => d.toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' }).replace('.', '');
+
+  /* 2. nästa pass eller händelse: nedräkning, förlopp, plats */
+  function heroCard() {
+    const nn = nowNext();
+    if (!nn) return '<section class="g hero full empty-hero">' + lab('<i class="dot"></i>Nästa') + '<span class="hero-title">Inget inplanerat den närmaste veckan</span>' + link('data-add="event"', 'Lägg till pass eller händelse') + '</section>';
+    const e = nn.e, n = new Date();
+    const nowM = n.getHours() * 60 + n.getMinutes();
+    let cd = '', prog = -1;
+    if (nn.kind === 'Nu') {
+      const s = C.toMin(e.start), en = C.toMin(e.end);
+      cd = inMin(Math.max(0, en - nowM)) + ' kvar';
+      prog = en > s ? (nowM - s) / (en - s) : 0;
+    } else if (nn.today) {
+      const st = C.toMin(e.start);
+      const before = C.eventsOn(n).filter((x) => x !== e && x.end && C.toMin(x.end) <= nowM).map((x) => C.toMin(x.end));
+      const from = before.length ? Math.max.apply(null, before) : 0;
+      cd = 'om ' + inMin(Math.max(0, st - nowM));
+      prog = st > from ? (nowM - from) / (st - from) : 0;
+    } else {
+      const days = Math.round((parse(ymd(nn.d)) - parse(todayStr())) / 864e5);
+      cd = days === 1 ? 'imorgon' : 'om ' + days + ' dagar';
+    }
+    const when = (nn.today || nn.kind === 'Nu' ? '' : esc(dayName(nn.d)).replace(/^./, (c) => c.toUpperCase()) + ' · ') + esc(e.start) + (e.end ? ' – ' + esc(e.end) : '') + (e.place ? ' · ' + esc(e.place) : '');
+    const bar = prog >= 0 ? '<span class="gbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(Math.max(0, Math.min(1, prog)) * 100) + '"><i style="--p:' + Math.max(0, Math.min(1, prog)).toFixed(3) + '"></i></span>' : '';
+    return '<button class="g hero full c-' + esc(e.cat) + '-h" data-edit="event:' + esc(e.id) + '"><span class="hero-top">' + lab('<i class="dot c-' + esc(e.cat) + '"></i>' + nn.kind + (C.CATS[e.cat] ? ' · ' + esc(C.CATS[e.cat]) : '')) + '<span class="cd mono">' + esc(cd) + '</span></span>' +
+      '<span class="hero-title">' + esc(e.title) + '</span><span class="hero-when">' + when + '</span>' + bar + '</button>';
+  }
+
+  /* 3. väder för Norrköping från Open-Meteo (gratis, ingen nyckel). Senaste lyckade svar sparas lokalt. */
+  const WXK = 'hq-weather-v1', WX_TTL = 15 * 60 * 1000;
+  const WX_URL = 'https://api.open-meteo.com/v1/forecast?latitude=58.5877&longitude=16.1924&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m&hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max&timezone=Europe%2FStockholm&forecast_days=5&wind_speed_unit=ms';
+  const WX = (() => { try { const c = JSON.parse(localStorage.getItem(WXK) || 'null'); if (c && c.data && c.data.current) return { data: c.data, at: +c.at || 0, busy: false }; } catch (e) { /* */ } return { data: null, at: 0, busy: false }; })();
+  const WXC = [[[0], 'Klart', 'sun'], [[1], 'Mestadels klart', 'sun'], [[2], 'Halvklart', 'part'], [[3], 'Mulet', 'cloud'], [[45, 48], 'Dimma', 'fog'],
+    [[51, 53, 55], 'Duggregn', 'rain'], [[56, 57], 'Underkylt duggregn', 'rain'], [[61, 63, 65], 'Regn', 'rain'], [[66, 67], 'Underkylt regn', 'rain'],
+    [[71, 73, 75], 'Snöfall', 'snow'], [[77], 'Snökorn', 'snow'], [[80, 81, 82], 'Regnskurar', 'rain'], [[85, 86], 'Snöbyar', 'snow'], [[95], 'Åska', 'storm'], [[96, 99], 'Åska med hagel', 'storm']];
+  const wxInfo = (code) => { const c = +code; for (let i = 0; i < WXC.length; i++) if (WXC[i][0].indexOf(c) >= 0) return { txt: WXC[i][1], ic: WXC[i][2] }; return { txt: '', ic: 'cloud' }; };
+  const WXI = {
+    sun: '<circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/>',
+    moon: '<path d="M19.5 14.6A7.6 7.6 0 1 1 9.4 4.5a6 6 0 0 0 10.1 10.1z"/>',
+    part: '<path d="M8.6 5.2a4 4 0 0 1 6.9 2.1"/><path d="M4.8 8.4 3.6 7.6M8.2 2.6V1.5M12.9 3.9l.8-.9"/><path d="M7.5 19.5h9a3.6 3.6 0 0 0 0-7.2 5.3 5.3 0 0 0-10.2 1.3 3 3 0 0 0 1.2 5.9z"/>',
+    cloud: '<path d="M7 18.5h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 1.5A3.3 3.3 0 0 0 7 18.5z"/>',
+    fog: '<path d="M7 13.5h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 1.5"/><path d="M4 17h16M6 20.5h12"/>',
+    rain: '<path d="M7 15h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 1.5A3.3 3.3 0 0 0 7 15z"/><path d="M8.5 18l-1 2.5M12.5 18l-1 2.5M16.5 18l-1 2.5"/>',
+    snow: '<path d="M7 14.5h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 1.5A3.3 3.3 0 0 0 7 14.5z"/><path d="M8 18.2h.01M12 19.6h.01M16 18.2h.01M10 21.5h.01M14 21.5h.01" stroke-width="2.6"/>',
+    storm: '<path d="M7 14.5h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 1.5A3.3 3.3 0 0 0 7 14.5z"/><path d="m12.5 15.5-2 3.5h3l-2 3.5"/>'
+  };
+  const wxIcon = (ic, night, cls) => { const k = night && (ic === 'sun' || ic === 'part') ? (ic === 'sun' ? 'moon' : 'part') : ic; return '<svg class="wxi' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (WXI[k] || WXI.cloud) + '</svg>'; };
+  const tdeg = (v) => (v == null || !isFinite(+v) ? '–' : Math.round(+v) === 0 ? '0°' : (Math.round(+v) < 0 ? '−' : '') + Math.abs(Math.round(+v)) + '°');
+  const hm = (iso) => (typeof iso === 'string' && iso.length >= 16 ? iso.slice(11, 16) : '');
+  /* nästa sex timmar från timprognosen (tider är lokala, Europe/Stockholm) */
+  function wxHours(D, now) {
+    const H = D && D.hourly; if (!H || !Array.isArray(H.time)) return [];
+    now = now || new Date();
+    const key = ymd(now) + 'T' + pad(now.getHours()) + ':00';
+    let i = H.time.indexOf(key); if (i < 0) i = H.time.findIndex((t) => t > key) - 1;
+    if (i < -1) return [];
+    const out = [];
+    for (let k = i + 1; k < H.time.length && out.length < 6; k++) out.push({ h: H.time[k].slice(11, 13), t: H.temperature_2m ? H.temperature_2m[k] : null, c: H.weather_code ? H.weather_code[k] : null, night: H.is_day ? H.is_day[k] === 0 : false });
+    return out;
+  }
+  function weatherCard() {
+    const D = WX.data;
+    if (!D || !D.current) return '<button class="g wx full" id="wxCard" data-act="weather">' + lab('Norrköping') + '<span class="wx-empty sm">' + (WX.busy ? 'Hämtar väder…' : 'Vädret visas när du är online.') + '</span></button>';
+    const cur = D.current, inf = wxInfo(cur.weather_code), night = cur.is_day === 0, dl = D.daily || {};
+    const ti = Array.isArray(dl.time) ? dl.time.indexOf(todayStr()) : -1, di = ti >= 0 ? ti : 0;
+    const sr = dl.sunrise ? hm(dl.sunrise[di]) : '', ss = dl.sunset ? hm(dl.sunset[di]) : '';
+    const hrs = wxHours(D);
+    const hi = dl.temperature_2m_max ? dl.temperature_2m_max[di] : null, lo = dl.temperature_2m_min ? dl.temperature_2m_min[di] : null;
+    return '<button class="g wx full" id="wxCard" data-act="weather" aria-label="Väder i Norrköping, ' + esc(tdeg(cur.temperature_2m)) + ', ' + esc(inf.txt) + '. Tryck för prognos för fyra dagar.">' +
+      '<span class="wx-top">' + lab('Norrköping') + '<span class="sm wx-more">4 dagar ' + svg('chev', 'chev') + '</span></span>' +
+      '<span class="wx-now">' + wxIcon(inf.ic, night) + '<span class="mono wx-t">' + esc(tdeg(cur.temperature_2m)) + '</span><span class="wx-side"><b>' + esc(inf.txt) + '</b><span class="sm">' + (hi != null ? 'H ' + esc(tdeg(hi)) + ' L ' + esc(tdeg(lo)) + ' · ' : '') + 'känns som ' + esc(tdeg(cur.apparent_temperature)) + '</span>' +
+      (sr || ss ? '<span class="sm wx-sun"><span>↑ <span class="mono">' + esc(sr) + '</span></span><span>↓ <span class="mono">' + esc(ss) + '</span></span></span>' : '') + '</span></span>' +
+      (hrs.length ? '<span class="hours">' + hrs.map((x) => '<span><small class="mono">' + esc(x.h) + '</small>' + wxIcon(wxInfo(x.c).ic, x.night, 'sm') + '<b class="mono">' + esc(tdeg(x.t)) + '</b></span>').join('') + '</span>' : '') + '</button>';
+  }
+  function openWeather() {
+    const D = WX.data;
+    sheetState = { type: 'weather' };
+    let h = sheetHead('Väder i Norrköping');
+    if (!D || !D.daily || !Array.isArray(D.daily.time)) h += empty('Ingen prognos sparad ännu. Den hämtas när du är online.');
+    else {
+      const dl = D.daily, start = Math.max(0, dl.time.indexOf(todayStr()));
+      const rows = [];
+      for (let i = start; i < dl.time.length && rows.length < 4; i++) {
+        const d = parse(dl.time[i]), inf = wxInfo(dl.weather_code ? dl.weather_code[i] : null);
+        const nm = i === start ? 'Idag' : i === start + 1 ? 'Imorgon' : d.toLocaleDateString('sv-SE', { weekday: 'long' });
+        const pp = dl.precipitation_probability_max ? dl.precipitation_probability_max[i] : null;
+        rows.push('<div class="row static fc"><span class="fc-ic">' + wxIcon(inf.ic, false) + '</span><span class="main"><b class="cap">' + esc(nm) + '</b><small>' + esc(inf.txt) + (pp != null ? ' · ' + esc(Math.round(pp)) + ' % risk för nederbörd' : '') + (dl.sunrise ? ' · ↑ ' + esc(hm(dl.sunrise[i])) + ' ↓ ' + esc(hm(dl.sunset[i])) : '') + '</small></span><span class="amt mono">' + esc(tdeg(dl.temperature_2m_max ? dl.temperature_2m_max[i] : null)) + ' <span class="muted">' + esc(tdeg(dl.temperature_2m_min ? dl.temperature_2m_min[i] : null)) + '</span></span></div>');
+      }
+      h += '<div class="glist">' + rows.join('') + '</div>';
+      const ageMin = WX.at ? Math.round((Date.now() - WX.at) / 60000) : null;
+      h += '<div class="small muted center mt">Från Open-Meteo' + (ageMin != null ? ' · hämtat ' + (ageMin < 1 ? 'nyss' : ageMin < 60 ? 'för ' + ageMin + ' min sedan' : new Date(WX.at).toLocaleString('sv-SE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) : '') + '</div>';
+    }
+    showSheet(h, 'Väder');
+  }
+  /* uppdaterar bara väderkortet (ingen omritning av hela hemskärmen) */
+  function paintWeather() {
+    const el = document.getElementById('wxCard');
+    if (el && appVisible && ui.tab === 'hem') { const t = document.createElement('div'); t.innerHTML = weatherCard(); el.replaceWith(t.firstChild); }
+  }
+  async function refreshWeather(force) {
+    if (WX.busy) return;
+    if (!force && WX.data && Date.now() - WX.at < WX_TTL) return;
+    if (typeof fetch !== 'function') return;
+    WX.busy = true;
+    try {
+      const r = await fetch(WX_URL, { cache: 'no-store' });
+      if (!r.ok) throw new Error('http ' + r.status);
+      const j = await r.json();
+      if (!j || !j.current || !j.hourly || !j.daily) throw new Error('format');
+      WX.data = j; WX.at = Date.now();
+      try { localStorage.setItem(WXK, JSON.stringify({ at: WX.at, data: j })); } catch (e) { /* fullt eller blockerat */ }
+    } catch (e) { /* offline eller fel: visa senast sparade, ingen felruta */ }
+    WX.busy = false;
+    paintWeather();
+  }
+
+  /* 4. TikTok: läs både gammal form och den nya synken (videos[], followers, likes, videoCount, updatedAt, source 'tiktok_api') */
+  function ttVideo(v) {
+    v = v && typeof v === 'object' ? v : {};
+    const st = v.stats && typeof v.stats === 'object' ? v.stats : {};
+    const views = numOr(v.views, v.playCount, v.play_count, v.viewCount, v.view_count, st.playCount, st.views) || 0;
+    const likes = numOr(v.likes, v.likeCount, v.like_count, v.diggCount, st.diggCount, st.likes) || 0;
+    const comments = numOr(v.comments, v.commentCount, v.comment_count, st.commentCount, st.comments) || 0;
+    const shares = numOr(v.shares, v.shareCount, v.share_count, st.shareCount, st.shares) || 0;
+    let date = isYmd(v.date) ? v.date.slice(0, 10) : '';
+    if (!date) {
+      const ct = numOr(v.createTime, v.create_time, v.createdAt, v.created_at);
+      if (ct != null) date = ymd(new Date(ct < 1e12 ? ct * 1000 : ct));
+      else if (isYmd(v.createdAt)) date = v.createdAt.slice(0, 10);
+      else if (isYmd(v.publishedAt)) date = v.publishedAt.slice(0, 10);
+    }
+    const eng = numOr(v.engagement, v.engagementRate);
+    return { id: String(v.videoId || v.id || ''), cover: safeUrl(v.cover) || safeUrl(v.cover_image_url) || '', duration: numOr(v.duration),
+      title: String(v.title || v.description || v.desc || v.video_description || v.caption || 'Video'), date, views, likes, comments, shares,
+      engagement: eng != null ? eng : (views > 0 ? (likes + comments + shares) / views * 100 : 0),
+      url: safeUrl(v.url) || safeUrl(v.shareUrl) || safeUrl(v.share_url) || safeUrl(v.link) || safeUrl(v.embed_link) || '' };
+  }
+  function ttStats() {
+    const L = TT.latest && typeof TT.latest === 'object' ? TT.latest : null;
+    if (!L) return null;
+    const st = L.stats && typeof L.stats === 'object' ? L.stats : {};
+    const daily = TT.daily.filter((d) => d && numOr(d.followers) != null).map((d) => ({ date: d.date, followers: +d.followers }));
+    let followers = numOr(L.followers, L.followerCount, L.follower_count, st.followers, st.followerCount);
+    if (followers == null && daily.length) followers = daily[daily.length - 1].followers;
+    const likes = numOr(L.totalLikes, L.likes, L.likesCount, L.heartCount, L.heart_count, st.likes, st.heartCount);
+    const videos = (Array.isArray(L.videos) ? L.videos : []).filter((v) => v && typeof v === 'object').map(ttVideo);
+    const ST = TT.status;
+    const upRaw = (ST && ST.lastSuccessAt) || L.updatedAt || L.updated_at || L.fetchedAt || '';
+    const up = upRaw ? new Date(upRaw) : null;
+    const src = L.source === 'live' ? 'live' : L.source === 'metricool' ? 'Metricool' : L.source === 'tiktok_api' ? 'TikTok API' : (L.source ? String(L.source) : 'okänd');
+    const failed = !!(ST && ST.ok === false);
+    const lastRun = ST && ST.lastRunAt ? new Date(ST.lastRunAt) : null;
+    return { L, followers, likes, videos, videoCount: numOr(L.videoCount, L.video_count, st.videoCount), up: up && !isNaN(up) ? up : null, src, daily,
+      account: String(L.account || L.username || ''), name: String(L.displayName || L.display_name || ''), avatar: safeUrl(L.avatar) || safeUrl(L.avatar_url) || '', bio: String(L.bio || L.bio_description || ''),
+      following: numOr(L.following, L.followingCount, st.following), totalViews: numOr(L.totalViews, L.total_views), videosFetched: numOr(L.videosFetched),
+      failed, statusErr: failed ? String(ST.error || '') : '', lastRun: lastRun && !isNaN(lastRun) ? lastRun : null };
+  }
+  /* förändring senaste veckan: senaste värdet minus värdet för sju dagar sedan (eller äldsta punkten) */
+  function ttWeek(T) {
+    const pts = T.daily.slice();
+    const today = todayStr();
+    if (T.followers != null && (!pts.length || pts[pts.length - 1].date < today)) pts.push({ date: today, followers: T.followers });
+    if (pts.length < 2) return null;
+    const lim = ymd(addDays(new Date(), -7));
+    const older = pts.filter((p) => p.date <= lim);
+    const ref = older.length ? older[older.length - 1] : pts[0];
+    const last = pts[pts.length - 1];
+    if (ref === last) return null;
+    return { diff: last.followers - ref.followers, since: ref.date, week: !!older.length, pts: pts.slice(-30) };
+  }
+  function sparkPath(vals, W, H, P) {
+    const mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals), rng = mx - mn || 1;
+    return vals.map((v, i) => [P + i * (W - 2 * P) / Math.max(1, vals.length - 1), H - P - (v - mn) / rng * (H - 2 * P)]);
+  }
+  function tiktokHome() {
+    const T = ttStats();
+    if (!T) return '<button class="g tt full" data-go="musik">' + lab('TikTok') + '<span class="sm">' + (TT.loading ? 'Hämtar statistik…' : TT.err ? esc(TT.err) : 'Ingen statistik ännu.') + '</span></button>';
+    const w = ttWeek(T);
+    let chg = '', spark = '';
+    if (w) {
+      chg = '<span class="chg ' + (w.diff >= 0 ? 'up' : 'down') + '">' + (w.diff >= 0 ? '▲ +' : '▼ −') + esc(numFmt(Math.abs(w.diff))) + (w.week ? ' denna vecka' : ' sedan ' + esc(shortDay(parse(w.since)))) + '</span>';
+      const xy = sparkPath(w.pts.map((p) => p.followers), 120, 40, 3);
+      const d = xy.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+      spark = '<svg class="hspark" viewBox="0 0 120 40" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="hsg" x1="0" x2="1"><stop offset="0" stop-color="var(--acc2)"/><stop offset="1" stop-color="var(--acc)"/></linearGradient><linearGradient id="hsf" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--acc)" stop-opacity=".22"/><stop offset="1" stop-color="var(--acc)" stop-opacity="0"/></linearGradient></defs><path d="' + d + ' L' + xy[xy.length - 1][0].toFixed(1) + ' 40 L' + xy[0][0].toFixed(1) + ' 40 Z" fill="url(#hsf)"/><path class="hs-line" d="' + d + '" fill="none" stroke="url(#hsg)" stroke-width="2" vector-effect="non-scaling-stroke"/><circle cx="' + xy[xy.length - 1][0].toFixed(1) + '" cy="' + xy[xy.length - 1][1].toFixed(1) + '" r="2.6" fill="var(--acc)"/></svg>';
+    }
+    const stale = T.up && (Date.now() - T.up.getTime()) > 2 * 864e5 ? '<span class="sm stale">senast uppdaterad ' + esc(T.up.toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' })) + '</span>' : '';
+    const lv = T.videos.filter((v) => v.date).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))[0] || T.videos[0];
+    const latest = lv ? '<span class="sm tt-last">Senaste: <b>' + esc(lv.title.replace(/#\S+/g, '').trim().slice(0, 34) || 'Video') + '</b> · ' + esc(numFmt(lv.views)) + ' visn.</span>' : '';
+    return '<button class="g tt full" data-go="musik"><span class="tt-l">' + lab('TikTok', T.account ? ' <span class="lab-sub">@' + esc(T.account) + '</span>' : '') +
+      '<span class="big">' + (T.followers != null ? cnt(T.followers) : '–') + '</span><span class="sm">följare' + (T.likes != null ? ' · ' + esc(numFmt(T.likes)) + ' gilla' : '') + '</span>' + chg + latest + stale + '</span>' + (spark ? '<span class="tt-r">' + spark + '</span>' : '') + '</button>';
+  }
+
+  /* 5. veckan: Jysk och Medley i två färger, timmar och uppskattad lön */
+  function weekCard() {
+    const mon = monday(new Date()), W = C.weekWork(mon), today = todayStr();
+    const R0 = 6 * 60, R1 = 24 * 60, span = R1 - R0;
+    const cols = W.days.map((x, i) => {
+      const blocks = x.list.filter((y) => y.e.start).map((y) => {
+        const s = Math.max(R0, C.toMin(y.e.start)), en = Math.min(R1, y.e.end ? C.toMin(y.e.end) : s + 60);
+        const top = (s - R0) / span * 100, h = Math.max(8, (en - s) / span * 100);
+        return '<i class="' + (y.e.cat === 'jysk' ? 'j' : 'm') + '" style="top:' + top.toFixed(1) + '%;height:' + h.toFixed(1) + '%"></i>';
+      }).join('');
+      const hrs = x.list.reduce((a, y) => a + y.h, 0);
+      return '<span class="d' + (x.ds === today ? ' today' : '') + (x.ds < today ? ' past' : '') + '"><small>' + esc(WD[i]) + '</small><span class="c" aria-label="' + esc(WD[i] + ' ' + x.d.getDate() + ': ' + (hrs ? fmtH(hrs) : 'ledig')) + '">' + blocks + '</span><small class="mono dn">' + x.d.getDate() + '</small></span>';
+    }).join('');
+    const pay = W.rated && W.shifts ? ' · ≈ ' + cnt(W.net, esc(kr(W.net)), 'kr') : '';
+    return '<button class="g week full" data-go="hem:vecka">' + lab('Veckan · <span class="mono">' + esc(fmtH(W.hours)) + '</span> jobb' + pay) + '<span class="wk">' + cols + '</span>' +
+      '<span class="sm legend"><span><i class="lg j"></i>Jysk</span><span><i class="lg m"></i>Medley</span>' + (W.rated && W.shifts ? '<span class="muted">efter skatt</span>' : '') + '</span></button>';
+  }
+
+  /* 6. ekonomi: kvar att spendera den här månaden + lönedag */
+  function econCards() {
+    const ym = todayStr().slice(0, 7), E = C.econMonth(ym), life = E.A.life, M = C.spendMonth(ym, life);
+    const left = life - M.total, p = life > 0 ? Math.max(0, Math.min(1, left / life)) : 0;
+    let a;
+    if (life > 0) {
+      a = '<span class="ring' + (left < 0 ? ' over' : '') + '" style="--p:' + p.toFixed(3) + '"><span class="mono">' + Math.round(p * 100) + '%</span></span>' +
+        '<span class="sm">' + (left < 0 ? 'Över budget' : 'Kvar att spendera') + '</span><span class="mid mono' + (left < 0 ? ' warn' : '') + '">' + (left < 0 ? '−' + esc(kr(-left)) : cnt(left, esc(kr(left)), 'kr')) + '</span>';
+    } else {
+      a = '<span class="ring empty" style="--p:0"><span class="mono">–</span></span><span class="sm">Lagt i ' + esc(monthName(ym)) + '</span><span class="mid mono">' + esc(kr(M.total)) + '</span>';
+    }
+    const ec = '<button class="g econ" data-go="ke:ekonomi">' + lab('Ekonomi') + a + '</button>';
+    const np = C.nextPayday(), PO = C.payoutFor(np.ym);
+    const days = Math.round((parse(ymd(np.date)) - parse(todayStr())) / 864e5);
+    const pd = '<button class="g pay" data-go="ke:ekonomi">' + lab('Lön') + (days === 0 ? '<span class="big mono">Idag</span><span class="sm">lönedag · ' + esc(shortDay(np.date)) + '</span>' : '<span class="big mono">' + days + '</span><span class="sm">' + (days === 1 ? 'dag' : 'dagar') + ' · ' + esc(shortDay(np.date)) + '</span>') +
+      '<span class="mid mono">' + (PO.net > 0 ? '≈ ' + cnt(PO.net, esc(kr(PO.net)), 'kr') : '–') + '</span><span class="sm">' + (PO.net > 0 ? 'efter skatt' : 'inga pass inlagda') + '</span></button>';
+    return ec + pd;
+  }
+
+  /* 7. viktigast idag: daterat (försenat + idag) först, sedan högprioriterat utan datum. Utan datum är aldrig försenat. */
+  function homeTasks() {
+    const today = todayStr();
+    const open = S.tasks.filter((t) => !t.done && (t.kind === 'remind' || t.kind === 'todo'));
+    const dated = open.filter((t) => isYmd(t.due) && t.due.slice(0, 10) <= today);
+    dated.sort((a, b) => {
+      const ao = C.isOverdue(a, today) ? 0 : 1, bo = C.isOverdue(b, today) ? 0 : 1;
+      if (ao !== bo) return ao - bo;
+      if ((a.prio || 2) !== (b.prio || 2)) return (a.prio || 2) - (b.prio || 2);
+      return (a.time || '99') < (b.time || '99') ? -1 : (a.time || '99') > (b.time || '99') ? 1 : 0;
+    });
+    const nodate = open.filter((t) => !t.due && +t.prio === 1).sort((a, b) => (a.time || '99') < (b.time || '99') ? -1 : 1);
+    return dated.concat(nodate);
+  }
+  function homeTaskRow(t) {
+    const late = C.isOverdue(t);
+    const di = C.dueInfo(t);
+    const pill = late ? '<span class="pill late">Försenad</span>' : (t.due && di.txt && t.due.slice(0, 10) === todayStr() && t.time ? '<span class="pill mid">' + esc(t.time) + '</span>' : '') + ((t.prio === 1 || t.prio === '1') ? '<span class="pill hi">Hög</span>' : '');
+    return '<div class="row task htask" data-tid="' + esc(t.id) + '"><button class="check" data-done="' + esc(t.id) + '" aria-label="Markera som klar">' + svg('check') + '</button>' +
+      '<button class="main" data-edit="' + (t.kind === 'remind' ? 'remind' : 'todo') + ':' + esc(t.id) + '"><b>' + esc(t.title) + exTag(t) + '</b>' + (!t.due ? '<small>Utan datum</small>' : '') + '</button>' +
+      '<span class="pills">' + pill + '</span><button class="snz" type="button" data-snooze="' + esc(t.id) + '" aria-label="Skjut upp ' + esc(t.title) + ' till imorgon" title="Imorgon">' + svg('snooze') + '</button></div>';
+  }
+  function tasksCard() {
+    const tt = homeTasks();
+    const body = tt.length ? tt.slice(0, 4).map(homeTaskRow).join('') + (tt.length > 4 ? '<button class="more" data-go="mal:paminnelser">+ ' + (tt.length - 4) + ' till</button>' : '') : empty('Inget som måste göras idag. Skönt.');
+    return '<section class="g tasks full"><div class="g-head">' + lab('Viktigast idag') + '<span class="g-acts">' + link('data-go="mal:paminnelser"', 'Alla') + link('data-add="remind"', 'Lägg till') + '</span></div>' + body + '</section>';
+  }
+
+  /* 8. karriär: antal som väntar på godkännande + senaste svar eller intervju */
+  function careerCard() {
+    if (!CAR.ready) return '<button class="g pulse car" data-go="ke:oversikt">' + lab('Karriär') + '<span class="sm">' + (CAR.err ? 'Kunde inte hämta karriärdata' : 'Hämtar…') + '</span></button>';
+    const ct = C.careerToday(liveJobs()), ca = C.careerToday(liveJobs().filter((j) => !notOpportunity(j)));
+    const n = ca.wait.length;
+    let line = '';
+    if (ct.iv.length) line = '<span class="sm ok">Intervju idag · ' + esc(ct.iv[0].employer || ct.iv[0].title || '') + '</span>';
+    else {
+      const ev = [];
+      realJobs().forEach((j) => {
+        if (isYmd(j.interviewAt)) ev.push({ d: j.interviewAt.slice(0, 10), t: (j.interviewAt.slice(0, 10) >= todayStr() ? 'Intervju ' : 'Intervju gjord · ') + C.dshort(j.interviewAt), j });
+        if (isYmd(j.responseAt)) ev.push({ d: j.responseAt.slice(0, 10), t: (C.JSTATL[j.status] && C.RESPONDED.indexOf(j.status) >= 0 ? C.JSTATL[j.status] : 'Svar') + ' · ' + C.dshort(j.responseAt), j });
+      });
+      ev.sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
+      if (ev.length) line = '<span class="sm ok">' + esc(ev[0].t) + ' · ' + esc(ev[0].j.employer || ev[0].j.title || '') + '</span>';
+    }
+    return '<button class="g pulse car" data-go="ke:oversikt">' + lab('Karriär') + '<span class="big mono">' + n + '</span><span class="sm">' + (n ? (n === 1 ? ' ansökan väntar' : ' ansökningar väntar') + ' på ditt godkännande' : ' inget att godkänna') + '</span>' + line + '</button>';
+  }
+
+  /* 9. sömn ikväll (samma logik som Hälsa › Sömn) */
+  function sleepCard() {
+    const p = C.sleepPlan(new Date());
+    const flags = (p.short ? '<span class="pill hi">Kort natt</span>' : '') + (p.forced ? '<span class="pill mid">Tidig morgon</span>' : '');
+    return '<button class="g slp" data-go="halsa:somn">' + lab('Sömn ikväll') + '<span class="slp-t mono">' + esc(p.bed) + ' <span class="arr">→</span> ' + esc(p.wake) + '</span><span class="sm">' + esc(fmtH(p.hrs)) + ' · ' + (p.first ? 'du börjar ' + esc(p.first.start) : 'vanlig väcktid') + '</span>' + (flags ? '<span class="pills left">' + flags + '</span>' : '') + '</button>';
+  }
+  function todayCard() {
     const now = new Date(), evs = C.eventsOn(now), t = nowHM();
-    let work = 0; evs.forEach((e) => { if (e.cat === 'jysk' || e.cat === 'medley') work += C.hours(e); });
+    if (!evs.length) return '';
+    return '<section class="g full agenda"><div class="g-head">' + lab('Idag · ' + evs.length + (evs.length === 1 ? ' sak' : ' saker')) + '<span class="g-acts">' + link('data-add="event" data-date="' + todayStr() + '"', 'Lägg till') + '</span></div>' + evs.map((e) => evRow(e, !!e.end && e.end < t)).join('') + '</section>';
+  }
+  function viewHemIdag() {
     let h = '';
     if (S.sample) h += sampleBanner();
-    h += heroCard();
-    const sum = [evs.length ? evs.length + (evs.length === 1 ? ' sak' : ' saker') : '', work ? 'jobb ' + fmtH(work) : ''].filter(Boolean).join(' · ');
-    h += card('Idag' + (sum ? '<span class="h-sub">' + sum + '</span>' : ''), evs.length ? evs.map((e) => evRow(e, !!e.end && e.end < t)).join('') : empty('Inget inplanerat idag.', link('data-add="event" data-date="' + todayStr() + '"', 'Lägg till något')), link('data-add="event" data-date="' + todayStr() + '"', 'Lägg till'));
-    const tt = topTasks();
-    h += card('Viktigast idag', tt.length ? tt.slice(0, 3).map(taskRow).join('') + (tt.length > 3 ? '<button class="more" data-go="mal:paminnelser">+ ' + (tt.length - 3) + ' till</button>' : '') : empty('Inget som måste göras idag. Skönt.'), link('data-add="remind" data-date="' + todayStr() + '"', 'Lägg till'));
-    h += sleepMini(now, 'Sömn ikväll');
-    h += '<div class="pulses">' + careerPulse() + moneyPulse() + '</div>';
+    h += '<div class="hgrid">' + heroCard() + weatherCard() + tiktokHome() + weekCard() + econCards() + tasksCard() + careerCard() + sleepCard() + todayCard() + '</div>';
     return h;
   }
   function viewHemVecka() {
@@ -1067,23 +1326,26 @@
     return '<svg class="spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="Följare över tid, från ' + numFmt(vals[0]) + ' till ' + numFmt(vals[vals.length - 1]) + '"><path d="' + d + ' L' + last[0].toFixed(1) + ' ' + H + ' L' + P + ' ' + H + ' Z" class="spark-fill"/><path d="' + d + '" class="spark-line"/><circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="3.5" class="spark-dot"/></svg>';
   }
   function tiktokCard() {
-    const L = TT.latest;
-    if (TT.err && !L) return card('TikTok', empty(esc(TT.err), link('data-act="ttRefresh"', 'Försök igen')));
-    if (!L) return card('TikTok', empty(TT.loading ? 'Hämtar statistik…' : 'Ingen statistik ännu. Den fylls på automatiskt när hämtningen är igång.'));
-    const vids = Array.isArray(L.videos) ? L.videos.slice() : [];
+    const T = ttStats();
+    if (TT.err && !T) return card('TikTok', empty(esc(TT.err), link('data-act="ttRefresh"', 'Försök igen')));
+    if (!T) return card('TikTok', empty(TT.loading ? 'Hämtar statistik…' : 'Ingen statistik ännu. Den fylls på automatiskt när hämtningen är igång.'));
+    const vids = T.videos.slice();
     const totViews = C.sum(vids, 'views');
-    const upd = L.updatedAt ? new Date(L.updatedAt) : null;
-    const updTxt = upd && !isNaN(upd) ? upd.toLocaleString('sv-SE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
-    const live = L.source === 'live';
-    const src = live ? 'live' : (L.source === 'metricool' ? 'Metricool' : (L.source || 'okänd'));
-    let h = '<section class="card tiktok"><div class="card-head"><h2>TikTok' + (L.account ? ' <span class="h-sub">@' + esc(L.account) + '</span>' : '') + '</h2>' + (live ? '<span class="live">Live</span>' : '') + '</div>';
-    h += '<div class="tt-hero"><div><small>Följare</small><b class="big">' + numFmt(L.followers) + '</b></div><div><small>Gilla totalt</small><b class="big">' + numFmt(L.totalLikes) + '</b></div></div>';
-    const daily = TT.daily.filter((d) => d.followers != null);
+    const updTxt = T.up ? T.up.toLocaleString('sv-SE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+    const stale = T.up && (Date.now() - T.up.getTime()) > 2 * 864e5;
+    const live = T.L.source === 'live';
+    let h = '<section class="card tiktok"><div class="card-head"><h2>TikTok' + (T.account ? ' <span class="h-sub">@' + esc(T.account) + '</span>' : '') + '</h2>' + (live ? '<span class="live">Live</span>' : '') + '</div>';
+    if (T.name || T.avatar || T.bio) h += '<div class="tt-prof">' + (T.avatar ? '<img class="tt-av" src="' + esc(T.avatar) + '" alt="" referrerpolicy="no-referrer" loading="lazy">' : '') + '<span class="main">' + (T.name ? '<b>' + esc(T.name) + '</b>' : '') + (T.bio ? '<small>' + esc(T.bio) + '</small>' : '') + '</span></div>';
+    h += '<div class="tt-hero"><div><small>Följare</small><b class="big">' + (T.followers != null ? numFmt(T.followers) : '–') + '</b></div><div><small>Gilla totalt</small><b class="big">' + (T.likes != null ? numFmt(T.likes) : '–') + '</b></div></div>';
+    const extra = [['Visningar', T.totalViews], ['Följer', T.following], ['Videor', T.videoCount]].filter((x) => x[1] != null);
+    if (extra.length) h += '<div class="grid3 tt-extra">' + extra.map((x) => '<div class="num"><small>' + x[0] + '</small><b>' + numFmt(x[1]) + '</b></div>').join('') + '</div>';
+    const daily = T.daily;
     if (daily.length >= 2) {
       const diff = (+daily[daily.length - 1].followers) - (+daily[0].followers);
       h += sparkline(daily) + '<div class="small muted">' + (diff >= 0 ? '+' : '−') + numFmt(Math.abs(diff)) + ' följare sedan ' + esc(C.dshort(daily[0].date)) + '</div>';
     }
-    h += '<div class="small muted tt-upd">Uppdaterad ' + esc(updTxt || 'okänt') + ' · källa ' + esc(src) + (TT.err ? ' · ' + esc(TT.err) : '') + '</div></section>';
+    h += '<div class="small muted tt-upd' + (stale ? ' stale' : '') + '">Uppdaterad ' + esc(updTxt || 'okänt') + ' · källa ' + esc(T.src) + (stale ? ' · äldre än två dagar' : '') + (TT.err ? ' · ' + esc(TT.err) : '') + '</div>' +
+      (T.failed ? '<div class="small tt-fail">Senaste hämtningen misslyckades' + (T.lastRun ? ' ' + esc(T.lastRun.toLocaleString('sv-SE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) : '') + '. Siffrorna ovan är från senaste lyckade hämtningen.</div>' : '') + '</section>';
 
     if (vids.length) {
       const key = ui.ttSort === 'eng' ? 'engagement' : 'views';
@@ -1096,12 +1358,12 @@
       let v = '<div class="insight">' + esc(insight) + '</div>';
       v += '<div class="seg small" style="--n:2"><button data-tt="views" aria-selected="' + (key === 'views') + '">Visningar</button><button data-tt="eng" aria-selected="' + (key === 'engagement') + '">Engagemang</button></div>';
       v += '<ol class="vids">' + vids.map((x, i) => {
-        const u = safeUrl(x.url), tag = u ? 'a' : 'div';
+        const u = x.url, tag = u ? 'a' : 'div';
         return '<li><' + tag + (u ? ' href="' + esc(u) + '" target="_blank" rel="noopener noreferrer"' : '') + ' class="vid' + (i < 3 ? ' top' : '') + '"><span class="rank">' + (i + 1) + '</span><span class="main"><b>' + esc(x.title || 'Video') + '</b><small>' + esc(x.date ? C.dshort(x.date) : '') + ' · ' + numFmt(x.likes) + ' gilla · ' + numFmt(x.comments) + ' komm. · ' + numFmt(x.shares) + ' delningar</small></span><span class="vstat"><b>' + (key === 'views' ? numFmt(x.views) : pctFmt(x.engagement)) + '</b><small>' + (key === 'views' ? pctFmt(x.engagement) : numFmt(x.views) + ' visn.') + '</small></span></' + tag + '></li>';
       }).join('') + '</ol>';
-      v += '<div class="small muted note">' + vids.length + ' videor i listan · ' + numFmt(totViews) + ' visningar totalt' + (L.videoCount && L.videoCount !== vids.length ? ' · ' + esc(L.videoCount) + ' videor på kontot' : '') + '.</div>';
+      v += '<div class="small muted note">' + vids.length + ' videor i listan · ' + numFmt(totViews) + ' visningar totalt' + (T.videoCount && T.videoCount !== vids.length ? ' · ' + esc(T.videoCount) + ' videor på kontot' : '') + '.</div>';
       h += card('Videor', v);
-    }
+    } else if (T.videoCount) h += card('Videor', empty(esc(T.videoCount) + ' videor på kontot. Listan fylls på vid nästa hämtning.'));
     return h;
   }
   function viewMusik() {
@@ -1127,7 +1389,7 @@
   function viewTasks(kind) {
     const open = C.openTasks(kind), done = S.tasks.filter((t) => t.done && t.kind === kind);
     const today = todayStr();
-    const late = open.filter((t) => t.due && t.due < today), tod = open.filter((t) => t.due === today), later = open.filter((t) => t.due && t.due > today), nodate = open.filter((t) => !t.due);
+    const late = open.filter((t) => C.isOverdue(t, today)), tod = open.filter((t) => t.due === today), later = open.filter((t) => t.due && !C.isOverdue(t, today) && t.due !== today), nodate = open.filter((t) => !t.due);
     let h = '';
     const grp = (title, arr) => (arr.length ? '<div class="sec-title">' + title + ' · ' + arr.length + '</div>' + arr.map(taskRow).join('') : '');
     const body = grp('Försenat', late) + grp('Idag', tod) + grp('Kommande', later) + grp('Utan datum', nodate);
@@ -1152,8 +1414,8 @@
     let left, right = '';
     const plus = '<button class="hbtn" data-act="plus" aria-label="Lägg till">' + svg('plus') + '</button>';
     if (t === 'hem') {
-      left = '<div class="eyebrow cap">' + esc(longDate(new Date())) + '</div><h1>' + greet() + ', Adam</h1>';
-      right = plus + '<button class="hbtn" data-act="settings" aria-label="Inställningar">' + svg('gear') + '</button>';
+      left = '<div class="eyebrow">' + esc(longDate(new Date())) + '</div><h1 class="greet">' + greet() + ', <b>Adam</b></h1>';
+      right = plus + '<button class="hbtn av" data-act="settings" aria-label="Inställningar"><span aria-hidden="true">AA</span></button>';
     } else if (t === 'ke' && ui.keSub) {
       left = '<button class="back" data-sub="">' + svg('back') + 'Karriär</button><h1>' + (ui.keSub === 'arb' ? 'Arbetsgivare' : 'Statistik') + '</h1>';
     } else if (t === 'halsa' && ui.halsaSeg === 'bocker' && ui.book) {
@@ -1161,7 +1423,7 @@
       left = '<button class="back" data-book="">' + svg('back') + 'Böcker</button><h1>' + esc(bk ? bk.title : 'Bok') + '</h1>';
     } else {
       left = '<h1>' + TITLES[t] + '</h1>';
-      right = plus + (t === 'ke' ? '<button class="hbtn" data-act="kemenu" aria-label="Mer">' + svg('more') + '</button>' : '');
+      right = plus + (t === 'ke' ? '<button class="hbtn" data-act="kemenu" aria-label="Mer">' + svg('more') + '</button>' : '<button class="hbtn" data-act="settings" aria-label="Inställningar">' + svg('gear') + '</button>');
     }
     return '<div class="hl">' + left + '</div><div class="hr">' + right + '</div>';
   }
@@ -1178,18 +1440,28 @@
     if (t === 'mal') return ui.malSeg === 'mal' ? viewGoals() : viewTasks(ui.malSeg === 'todo' ? 'todo' : 'remind');
     return '';
   }
-  let appVisible = false;
+  let appVisible = false, viewKey = '';
+  /* kort glider in när flik/segment byts (inte vid vanlig omritning av data) */
   function render() {
     if (!appVisible || !S) return;
     $('#hdr').innerHTML = header();
     const sub = (ui.tab === 'ke' && ui.keSub) || (ui.tab === 'halsa' && ui.book && ui.halsaSeg === 'bocker');
     $('#segs').innerHTML = sub ? '' : segHtml(ui.tab);
-    $('#view').innerHTML = body();
+    const v = $('#view');
+    v.innerHTML = body();
+    const key = [ui.tab, ui.hemSeg, ui.keSeg, ui.keSub, ui.halsaSeg, ui.book, ui.malSeg].join('|');
+    if (key !== viewKey) {
+      viewKey = key;
+      if (!reduceMotion()) { v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter'); clearTimeout(render.t); render.t = setTimeout(() => v.classList.remove('enter'), 1200); }
+      countUp(v);
+    }
+    const ti = TABS.findIndex((x) => x[0] === ui.tab);
+    const tin = document.querySelector('#tabbar .tabs-in'); if (tin) tin.style.setProperty('--ti', String(Math.max(0, ti)));
     Array.prototype.forEach.call(document.querySelectorAll('#tabbar [data-tab]'), (b) => { if (b.dataset.tab === ui.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     setStatus(statusKind);
   }
   function buildNav() {
-    $('#tabbar').innerHTML = '<div class="tabs-in">' + TABS.map((x) => '<button data-tab="' + x[0] + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + x[2] + '</svg><span>' + x[1] + '</span></button>').join('') + '</div>';
+    $('#tabbar').innerHTML = '<div class="tabs-in"><i class="tab-ind" aria-hidden="true"></i>' + TABS.map((x) => '<button data-tab="' + x[0] + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + x[2] + '</svg><span>' + x[1] + '</span></button>').join('') + '</div>';
   }
 
   /* ---------- navigering (hash) ---------- */
@@ -1208,6 +1480,7 @@
     ui.tab = TITLES[h] ? h : 'hem';
     if (ui.tab === 'musik' && (prev !== 'musik' || force)) refreshTikTok();
     render();
+    if (ui.tab === 'hem') refreshWeather(false);
     if (prev !== ui.tab || force) window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', () => applyHash(false));
@@ -1223,12 +1496,12 @@
       { k: 'place', l: 'Plats', t: 'text', half: 1 }, { k: 'brk', l: 'Rast (min)', t: 'number', half: 1 },
       { k: 'weekly', l: 'Upprepas varje vecka', t: 'check' }],
       def: () => ({ title: '', date: ui.day, start: '', end: '', cat: 'jysk', place: '', brk: 0, weekly: false }) },
-    todo: { coll: 'tasks', label: 'Att göra', fields: [
-      { k: 'title', l: 'Vad', t: 'text', req: 1 }, { k: 'due', l: 'Senast (valfritt)', t: 'date', half: 1 }, { k: 'prio', l: 'Prioritet', t: 'select', o: C.PRIO, num: 1, half: 1 },
+    todo: { coll: 'tasks', label: 'Att göra', dateMode: 1, fields: [
+      { k: 'title', l: 'Vad', t: 'text', req: 1 }, { k: 'due', l: 'Senast', t: 'date', half: 1, dm: 1 }, { k: 'prio', l: 'Prioritet', t: 'select', o: C.PRIO, num: 1, half: 1 },
       { k: 'tag', l: 'Område', t: 'select', o: C.AREAS }, { k: 'note', l: 'Anteckning', t: 'text' }],
       def: () => ({ kind: 'todo', title: '', due: '', time: '', prio: 2, note: '', tag: '' }) },
-    remind: { coll: 'tasks', label: 'Påminnelse', fields: [
-      { k: 'title', l: 'Påminn mig om', t: 'text', req: 1 }, { k: 'due', l: 'Datum (valfritt)', t: 'date', half: 1 }, { k: 'time', l: 'Klockan (valfritt)', t: 'time', half: 1 },
+    remind: { coll: 'tasks', label: 'Påminnelse', dateMode: 1, fields: [
+      { k: 'title', l: 'Påminn mig om', t: 'text', req: 1 }, { k: 'due', l: 'Datum', t: 'date', half: 1, dm: 1 }, { k: 'time', l: 'Klockan (valfritt)', t: 'time', half: 1, dm: 1 },
       { k: 'prio', l: 'Prioritet', t: 'select', o: C.PRIO, num: 1, half: 1 }, { k: 'tag', l: 'Område', t: 'select', o: C.AREAS, half: 1 }],
       def: () => ({ kind: 'remind', title: '', due: '', time: '', prio: 2, note: '', tag: '' }) },
     income: { coll: 'income', label: 'Övrig inkomst', fields: [
@@ -1297,7 +1570,8 @@
   const ADD_ORDER = ['event', 'todo', 'remind', 'spend', 'income', 'fixed', 'wish', 'goal'];
 
   let sheetState = null, delArmed = false, submitArmed = false, approveArmed = false, lastFocus = null;
-  function fieldHtml(f, v) {
+  function fieldHtml(f, v, hide) {
+    if (f.dm) return fieldHtml(Object.assign({}, f, { dm: 0 }), v).replace('<div class="field', '<div' + (hide ? ' hidden' : '') + ' data-dmf="1" class="field');
     const id = 'f_' + f.k, val = v == null ? '' : v, cls = 'field' + (f.half ? ' half' : '') + (f.t === 'check' ? ' check-f' : '');
     if (f.t === 'check') return '<div class="' + cls + '"><input type="checkbox" id="' + id + '"' + (val ? ' checked' : '') + '><label for="' + id + '">' + esc(f.l) + '</label></div>';
     let inner;
@@ -1330,10 +1604,14 @@
     else vals = Object.assign(T.def(), preset || {});
     sheetState = { type, id, preset: preset || {} };
     delArmed = false;
+    /* datum är ett tydligt val: "Inget datum" är förval, utom när arket öppnas från en viss dag i veckovyn (preset.due) */
+    let dm = '';
+    if (T.dateMode) { dm = vals.due || vals.time ? 'pick' : 'none'; sheetState.dmode = dm; }
+    const dmSeg = dm ? '<div class="field dmode"><div class="seg" role="radiogroup" aria-label="Datum" style="--n:2">' + [['none', 'Inget datum'], ['pick', 'Välj datum']].map((x) => '<button type="button" role="radio" data-dmode="' + x[0] + '" aria-selected="' + (dm === x[0]) + '" aria-checked="' + (dm === x[0]) + '">' + x[1] + '</button>').join('') + '</div></div>' : '';
     let chips = '';
     if (isNew && !T.single && ADD_ORDER.indexOf(type) >= 0) chips = '<div class="chips scroll">' + ADD_ORDER.map((k) => '<button type="button" class="chip" data-type="' + k + '" aria-pressed="' + (k === type) + '">' + TYPES[k].label + '</button>').join('') + '</div>';
     showSheet(sheetHead(T.title || ((isNew && !T.single ? 'Lägg till' : 'Ändra') + ' ' + T.label.toLowerCase())) + chips +
-      '<form id="sheetForm" class="form" novalidate>' + T.fields.map((f) => fieldHtml(f, vals[f.k])).join('') + formBtns(!isNew && !T.single && !T.nodel) + '</form>', T.label);
+      '<form id="sheetForm" class="form" novalidate>' + dmSeg + T.fields.map((f) => fieldHtml(f, vals[f.k], dm === 'none')).join('') + formBtns(!isNew && !T.single && !T.nodel) + '</form>', T.label);
     const first = $('#sheet input[type=text]'); if (first && isNew && window.matchMedia('(pointer:fine)').matches) setTimeout(() => { try { first.focus(); } catch (e) { /* */ } }, 80);
   }
   function closeSheet() {
@@ -1356,6 +1634,7 @@
       out[f.k] = v;
     });
     if (!ok) return;
+    if (T.dateMode && st.dmode === 'none') { if ('due' in out) out.due = ''; if ('time' in out) out.time = ''; }
     if (T.single) Object.assign(S[T.single], out);
     else if (st.id) {
       const i = S[T.coll].findIndex((x) => x.id === st.id);
@@ -1829,6 +2108,55 @@
     if (t === 'mal') { openSheet(ui.malSeg === 'mal' ? 'goal' : ui.malSeg === 'todo' ? 'todo' : 'remind'); }
   }
 
+  /* ---------- datumval i att göra/påminnelse ---------- */
+  function setDateMode(m) {
+    if (!sheetState || !TYPES[sheetState.type] || !TYPES[sheetState.type].dateMode) return;
+    sheetState.dmode = m;
+    Array.prototype.forEach.call(document.querySelectorAll('#sheet [data-dmode]'), (b) => { b.setAttribute('aria-selected', b.dataset.dmode === m); b.setAttribute('aria-checked', b.dataset.dmode === m); });
+    Array.prototype.forEach.call(document.querySelectorAll('#sheet [data-dmf]'), (f) => { f.hidden = m !== 'pick'; });
+    const due = $('#f_due');
+    if (m === 'pick' && due && !due.value) due.value = todayStr();
+  }
+  /* skjut upp till imorgon (från Hem › Viktigast idag), med Ångra */
+  function snoozeTask(tid, el) {
+    whenSynced(() => {
+      const t = S.tasks.filter((x) => x.id === tid)[0]; if (!t) return;
+      const prev = t.due;
+      t.due = ymd(addDays(new Date(), 1)); save();
+      const row = el && el.closest ? el.closest('.row') : null;
+      if (row && !reduceMotion()) { row.classList.add('snoozed'); setTimeout(render, 320); } else render();
+      toast('Flyttad till imorgon', () => whenSynced(() => { const x = S.tasks.filter((y) => y.id === tid)[0]; if (x) { x.due = prev; save(); render(); } }));
+    });
+  }
+  /* svep vänster på en uppgift i Viktigast idag = skjut upp till imorgon */
+  let swipeAt = 0;
+  (function swipe() {
+    let st = null;
+    document.addEventListener('pointerdown', (e) => {
+      const row = e.target.closest && e.target.closest('.htask');
+      if (!row || e.pointerType === 'mouse' || e.target.closest('.check,.snz')) { st = null; return; }
+      st = { row, x: e.clientX, y: e.clientY, dx: 0, on: false };
+    }, { passive: true });
+    document.addEventListener('pointermove', (e) => {
+      if (!st) return;
+      const dx = e.clientX - st.x, dy = e.clientY - st.y;
+      if (!st.on) { if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { st = null; return; } if (dx < -10) st.on = true; }
+      if (st.on) { st.row.classList.add('drag'); st.dx = Math.min(0, dx); st.row.style.transform = 'translateX(' + Math.max(-120, st.dx) + 'px)'; st.row.classList.toggle('swipe-ready', st.dx < -80); }
+    }, { passive: true });
+    const end = () => {
+      if (!st) return;
+      const s0 = st; st = null;
+      if (!s0.on) return;
+      swipeAt = Date.now();
+      s0.row.style.transform = '';
+      s0.row.classList.remove('swipe-ready', 'drag');
+      const b = s0.row.querySelector('[data-snooze]');
+      if (s0.dx < -80 && b) snoozeTask(b.dataset.snooze, b);
+    };
+    document.addEventListener('pointerup', end, { passive: true });
+    document.addEventListener('pointercancel', end, { passive: true });
+  })();
+
   /* ---------- toast ---------- */
   let toastT = null, toastUndo = null;
   /* undo: valfri funktion – då visas "Ångra" i toasten i ca 6 sekunder */
@@ -1844,13 +2172,16 @@
   /* ---------- klick ---------- */
   document.addEventListener('click', (e) => {
     if (!appVisible) return;
-    const el = e.target.closest('[data-tab],[data-go],[data-seg],[data-sub],[data-act],[data-add],[data-edit],[data-done],[data-day],[data-week],[data-rec],[data-month],[data-book],[data-page],[data-cprio],[data-job],[data-cact],[data-emp],[data-cv],[data-cvcopy],[data-pkg],[data-pkgcopy],[data-type],[data-close],[data-del],[data-tt],[data-theme-set],[data-undo],[data-jdel],[data-jrestore],[data-eact],#overlay');
+    if (swipeAt && Date.now() - swipeAt < 450 && e.target.closest && e.target.closest('.htask')) return;
+    const el = e.target.closest('[data-tab],[data-go],[data-seg],[data-sub],[data-act],[data-add],[data-edit],[data-done],[data-day],[data-week],[data-rec],[data-month],[data-book],[data-page],[data-cprio],[data-job],[data-cact],[data-emp],[data-cv],[data-cvcopy],[data-pkg],[data-pkgcopy],[data-type],[data-close],[data-del],[data-tt],[data-theme-set],[data-undo],[data-jdel],[data-jrestore],[data-eact],[data-snooze],[data-dmode],#overlay');
     if (!el) return;
     const d = el.dataset;
     if (el.id === 'overlay') { if (e.target === el) closeSheet(); return; }
     if (d.close) { closeSheet(); return; }
     if (d.undo) { const fn = toastUndo; toastUndo = null; clearTimeout(toastT); $('#toast').classList.remove('on', 'act'); if (fn) fn(); return; }
     if (d.eact === 'spont') { requestSpont(d.eid, el); return; }
+    if (d.dmode) { setDateMode(d.dmode); return; }
+    if (d.snooze) { snoozeTask(d.snooze, el); return; }
     if (d.jdel) { dismissJob(d.jdel, true); return; }
     if (d.jrestore) { restoreJob(d.jrestore, false); return; }
     if (d.tab) {
@@ -1869,6 +2200,7 @@
       const a = d.act;
       if (a === 'plus') plusAction();
       else if (a === 'settings') openSettings();
+      else if (a === 'weather') { openWeather(); refreshWeather(false); }
       else if (a === 'kemenu') openKeMenu();
       else if (a === 'export') exportAll();
       else if (a === 'addjob') openJobAdd();
@@ -1927,7 +2259,16 @@
     if (d.edit) { const p = d.edit.split(':'); openSheet(p[0], TYPES[p[0]] && TYPES[p[0]].single ? undefined : p[1]); return; }
     if (d.done) {
       const tid = d.done;
-      whenSynced(() => { const t = S.tasks.filter((x) => x.id === tid)[0]; if (t) { t.done = !t.done; save(); render(); toast(t.done ? 'Klart' : 'Ångrat'); } });
+      whenSynced(() => {
+        const t = S.tasks.filter((x) => x.id === tid)[0]; if (!t) return;
+        t.done = !t.done; save(); toast(t.done ? 'Klart' : 'Ångrat');
+        // bock-animation: data sparas direkt, listan ritas om när animationen är klar
+        if (t.done && !reduceMotion() && document.body.contains(el)) {
+          el.classList.add('on', 'pop'); el.innerHTML = svg('check');
+          const row = el.closest('.row'); if (row) row.classList.add('leaving');
+          setTimeout(render, 420);
+        } else render();
+      });
       return;
     }
     if (d.day) { ui.day = d.day; render(); return; }
@@ -1975,7 +2316,7 @@
       if (sheetState && sheetState.type === 'cv' && ev.path === 'cv/' + sheetState.id) openCv(sheetState.id, sheetState.fromJob);
       return;
     }
-    if (ev.path.indexOf('tiktok/') === 0) { loadTikTok().then(() => { if (ui.tab === 'musik') render(); }); }
+    if (ev.path.indexOf('tiktok/') === 0) { loadTikTok().then(() => { if ((ui.tab === 'musik' || ui.tab === 'hem') && $('#overlay').hidden) render(); }); }
   });
   // efter (åter)anslutning av realtidskanalen: läs om, eftersom ändringar kan ha missats
   Store.onStatus((st) => { if (st === 'SUBSCRIBED' && appVisible) resync(); });
@@ -1988,6 +2329,8 @@
     if (ui.tab === 'musik') render();
   }
   setInterval(() => { if (appVisible && document.visibilityState === 'visible') refreshTikTok(); }, 5 * 60 * 1000);
+  // väder: hämta om var 15:e minut när appen är synlig
+  setInterval(() => { if (appVisible && document.visibilityState === 'visible') refreshWeather(false); }, 60 * 1000);
   // håll "Nu / Nästa" och hälsningen färska
   setInterval(() => { if (appVisible && ui.tab === 'hem' && $('#overlay').hidden && document.visibilityState === 'visible') render(); }, 60 * 1000);
 
@@ -2012,7 +2355,7 @@
     Store.stopRealtime();
     CAR.meta = null; CAR.jobs = []; CAR.emps = []; CAR.reps = []; CAR.ready = false; CAR.err = '';
     CVS.list = []; CVS.ready = false; CVS.err = '';
-    TT.latest = null; TT.daily = [];
+    TT.latest = null; TT.daily = []; TT.status = null;
   }
   async function signOut() {
     if (isDirty()) { await flush(); if (isDirty() && !window.confirm('Allt är inte sparat i molnet än. Logga ut ändå? Osparade ändringar försvinner.')) return; }
@@ -2081,6 +2424,6 @@
     await Auth.start({ store: Store, onUnlocked, onLock: hideApp, onSignedOut: wipeLocal });
   }
   // för tester i testläge
-  if (Store.mock) window.__hq = { get S() { return S; }, C, CAR, TT, CVS, ui, cvForJob, cvPlainText, flush, render, resync, get base() { return base; }, jobNextActions, adInactive, notOpportunity, canPrep, prepPending, hasPkg, needsInfo, spontState, openEmp, openJob, applyCareerDoc };
+  if (Store.mock) window.__hq = { get S() { return S; }, C, CAR, TT, CVS, ui, cvForJob, cvPlainText, flush, render, resync, get base() { return base; }, jobNextActions, adInactive, notOpportunity, canPrep, prepPending, hasPkg, needsInfo, spontState, openEmp, openJob, applyCareerDoc, WX, refreshWeather, wxHours, homeTasks, ttStats, ttWeek, snoozeTask };
   boot();
 })();

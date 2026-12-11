@@ -62,11 +62,15 @@
     const a = e.start.split(':'), b = e.end.split(':');
     return Math.max(0, (b[0] * 60 + +b[1] - a[0] * 60 - +a[1]) / 60 - (+e.brk || 0) / 60);
   };
+  /* försenad = har ett riktigt datum som har passerat och är inte klar. Utan datum (due '') är aldrig försenad. */
+  C.isOverdue = function (t, today) {
+    return !!t && !t.done && isYmd(t.due) && t.due.slice(0, 10) < (today || ymd(new Date()));
+  };
   C.dueInfo = function (t) {
     if (!t.due) return { txt: t.time ? t.time : '', cls: '' };
     const today = ymd(new Date()), tom = ymd(addDays(new Date(), 1));
     const tm = t.time ? ' ' + t.time : '';
-    if (t.due < today) return { txt: 'Försenad', cls: 'late' };
+    if (C.isOverdue(Object.assign({}, t, { done: false }), today)) return { txt: 'Försenad', cls: 'late' };
     if (t.due === today) return { txt: 'Idag' + tm, cls: 'mid' };
     if (t.due === tom) return { txt: 'Imorgon' + tm, cls: '' };
     return { txt: parse(t.due).toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' }) + tm, cls: '' };
@@ -92,7 +96,7 @@
     return S.tasks.filter((t) => {
       if (t.kind !== kind) return false;
       if (t.due === ds) return true;
-      if (i === 0 && !t.done && t.due && t.due < ds) return true;
+      if (i === 0 && C.isOverdue(t, ds)) return true;
       if (i === 0 && kind === 'todo' && !t.done && !t.due && t.prio === 1) return true;
       if (i === 0 && kind === 'remind' && !t.done && !t.due) return true;
       return false;
@@ -191,6 +195,28 @@
     r.other = C.sum(S.income, 'amount');
     r.net = r.gross + r.vacPay - r.taxAmt;
     return r;
+  };
+  /* jobbpass en vecka (måndag + 6 dagar): timmar per dag och lön med samma timlön, OB, semesterersättning och skatt som monthPay */
+  C.weekWork = function (mon) {
+    const P = S.pay, days = [];
+    const r = { jn: 0, jo: 0, mh: 0, shifts: 0 };
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(mon, i), list = [];
+      C.eventsOn(d).forEach((e) => {
+        if (e.cat !== 'jysk' && e.cat !== 'medley') return;
+        list.push({ e, h: C.hours(e) });
+        if (!e.start || !e.end) return;
+        const a = C.shiftParts(e, d);
+        if (e.cat === 'jysk') { r.jn += a.norm; r.jo += a.ob; } else r.mh += a.norm + a.ob;
+        r.shifts++;
+      });
+      days.push({ d, ds: ymd(d), list });
+    }
+    const gross = r.jn * P.jRate + r.jo * P.jRate * (1 + P.jOb / 100) + r.mh * P.mRate;
+    const vac = gross * (P.vac / 100), tax = (gross + vac) * (P.tax / 100);
+    const hours = days.reduce((s, x) => s + x.list.reduce((a, y) => a + y.h, 0), 0);
+    const rated = (+P.jRate || 0) > 0 || (+P.mRate || 0) > 0;
+    return { days, hours, shifts: r.shifts, gross, net: gross + vac - tax, rated };
   };
   /* lön som betalas ut i månad ym = arbete i månaden innan (eller manuellt belopp) */
   C.payoutFor = function (ym) {
