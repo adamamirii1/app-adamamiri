@@ -35,7 +35,7 @@
   /* ---------- state: samma form som gamla appen ---------- */
   C.normalize = function (s) {
     s = s && typeof s === 'object' ? s : {};
-    ['events', 'tasks', 'income', 'fixed', 'wishes', 'goals', 'ach', 'mplans', 'mig', 'books', 'bnotes', 'workouts', 'lifts', 'payins', 'spend', 'holdings', 'moneylog'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+    ['events', 'tasks', 'income', 'fixed', 'wishes', 'goals', 'ach', 'mplans', 'mig', 'books', 'bnotes', 'workouts', 'lifts', 'payins', 'spend', 'holdings', 'moneylog', 'ahead'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
     if (!s.spendLimits || typeof s.spendLimits !== 'object' || Array.isArray(s.spendLimits)) s.spendLimits = {};
     s.buffer = s.buffer || { target: 0, saved: 0, monthly: 0 };
     s.rec = s.rec || { target: 3, log: [] };

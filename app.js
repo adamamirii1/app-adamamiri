@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261214a';
+  const APP_VERSION = '20261214b';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -1027,6 +1027,45 @@
     return '<button class="g pulse car" data-go="ke:oversikt">' + lab('Karriär') + '<span class="big mono">' + n + '</span><span class="sm">' + (n ? (n === 1 ? ' ansökan väntar' : ' ansökningar väntar') + ' på ditt godkännande' : ' inget att godkänna') + '</span>' + line + '</button>';
   }
 
+  /* ---------- Att se fram emot ---------- */
+  const AHEAD_KINDS = [['lopp', 'Lopp'], ['resa', 'Resa'], ['konsert', 'Konsert eller event'], ['fest', 'Fest eller kalas'], ['ovrigt', 'Övrigt']];
+  const AHEAD_ICON = { lopp: '🏃', resa: '✈️', konsert: '🎤', fest: '🎉', ovrigt: '✨' };
+  function daysTo(d) { const a = new Date(); a.setHours(0, 0, 0, 0); const p = String(d).slice(0, 10).split('-').map(Number); return Math.round((new Date(p[0], p[1] - 1, p[2]) - a) / 864e5); }
+  function aheadList() {
+    return (S.ahead || []).filter((a) => isYmd(a.date)).slice().sort((a, b) => (a.date + (a.time || '') < b.date + (b.time || '') ? -1 : 1));
+  }
+  function aheadUpcoming() { return aheadList().filter((a) => daysTo(a.date) >= 0); }
+  function daysTxt(n) { return n === 0 ? 'Idag!' : n === 1 ? 'Imorgon' : n < 0 ? 'Klart' : n + ' dagar kvar'; }
+  function aheadWhen(a) {
+    const p = a.date.split('-').map(Number), d = new Date(p[0], p[1] - 1, p[2]);
+    return d.toLocaleDateString('sv-SE', { weekday: 'short', day: 'numeric', month: 'long', year: p[0] === new Date().getFullYear() ? undefined : 'numeric' }) + (a.time ? ' kl ' + a.time : '');
+  }
+  function runsSince(from) {
+    return S.workouts.filter((w) => isYmd(w.date) && w.date >= from && /löp|spring|jogg|run/i.test(String(w.what || ''))).length;
+  }
+  function aheadRow(a) {
+    const n = daysTo(a.date), past = n < 0;
+    const sub = [aheadWhen(a), a.place, a.distance].filter(Boolean).map(esc).join(' · ');
+    let extra = '';
+    if (a.kind === 'lopp' && !past) {
+      const r = runsSince(a.added || todayStr());
+      extra = '<small class="ah-run">' + (r ? r + (r === 1 ? ' löppass' : ' löppass') + ' loggade sedan du lade in loppet' : 'Inga löppass loggade än. Logga dem under Hälsa › Gym.') + '</small>';
+    }
+    return '<button class="row ahead' + (past ? ' past' : '') + '" data-edit="ahead:' + esc(a.id) + '"><span class="ah-ic" aria-hidden="true">' + (AHEAD_ICON[a.kind] || '✨') + '</span><span class="main"><b>' + esc(a.title) + '</b><small>' + sub + '</small>' + extra + '</span><span class="ah-d mono' + (n >= 0 && n <= 14 ? ' soon' : '') + '">' + (past ? '✓' : n === 0 ? 'Idag' : n) + (n > 0 ? '<small>dagar</small>' : '') + '</span></button>';
+  }
+  function aheadCard() {
+    const up = aheadUpcoming(), done = aheadList().filter((a) => daysTo(a.date) < 0).reverse().slice(0, 3);
+    const body = up.length ? up.map(aheadRow).join('') : empty('Lägg in lopp, resor, konserter och annat du ser fram emot, så räknar appen ner dagarna.');
+    return card('Att se fram emot', body + (done.length ? '<div class="ah-done"><small class="muted">Klart</small>' + done.map(aheadRow).join('') + '</div>' : ''), link('data-add="ahead"', 'Lägg till'), 'ahead-card');
+  }
+  /* hemskärm: närmaste som kommer */
+  function aheadHome() {
+    const up = aheadUpcoming();
+    if (!up.length) return '<button class="g ahd" data-go="mal:mal">' + lab('Att se fram emot') + '<span class="sm">Lägg in något att jaga mot, till exempel ett lopp.</span></button>';
+    const a = up[0], n = daysTo(a.date);
+    return '<button class="g ahd" data-go="mal:mal">' + lab('Att se fram emot') + '<span class="big mono">' + (n === 0 ? 'Idag' : n) + (n > 0 ? '<span class="unit"> dagar</span>' : '') + '</span><span class="sm"><b>' + (AHEAD_ICON[a.kind] || '✨') + ' ' + esc(a.title) + '</b></span><span class="sm muted">' + esc(aheadWhen(a)) + (up.length > 1 ? ' · +' + (up.length - 1) + ' till' : '') + '</span></button>';
+  }
+
   /* 9. sömn ikväll (samma logik som Hälsa › Sömn) */
   function sleepCard() {
     const p = C.sleepPlan(new Date());
@@ -1041,7 +1080,7 @@
   function viewHemIdag() {
     let h = '';
     if (S.sample) h += sampleBanner();
-    h += '<div class="hgrid">' + heroCard() + weatherCard() + tiktokHome() + weekCard() + econCards() + moneyCard() + tasksCard() + careerCard() + sleepCard() + todayCard() + '</div>';
+    h += '<div class="hgrid">' + heroCard() + weatherCard() + tiktokHome() + weekCard() + econCards() + moneyCard() + tasksCard() + careerCard() + aheadHome() + sleepCard() + todayCard() + '</div>';
     return h;
   }
   function viewHemVecka() {
@@ -1424,7 +1463,7 @@
   }
   function viewGoals() {
     const B = S.buffer;
-    let h = '';
+    let h = aheadCard();
     if (B.target > 0) h += '<button class="card tapcard" data-go="ke:ekonomi"><span class="card-head"><h2>Buffert</h2>' + svg('chev', 'chev') + '</span><span><b class="big md">' + kr(B.saved) + '</b> <span class="muted">av ' + kr(B.target) + '</span></span><span class="bar"><i style="width:' + C.pct(B.saved, B.target) + '%"></i></span></button>';
     h += card('Mina mål', S.goals.length ? S.goals.map(goalRow).join('') : empty('Lägg till ett mål med ett mått, till exempel antal videor, sparade kronor eller träningspass.'), link('data-add="goal"', 'Lägg till'));
     h += '<div class="linklist"><button class="row" data-go="musik:ach"><span class="star">★</span><span class="main"><b>Det jag har åstadkommit</b><small>' + S.ach.length + ' prestationer</small></span>' + svg('chev', 'chev') + '</button></div>';
@@ -1551,6 +1590,12 @@
       { k: 'title', l: 'Mål', t: 'text', req: 1 }, { k: 'current', l: 'Hittills', t: 'number', half: 1 }, { k: 'target', l: 'Mål', t: 'number', half: 1 },
       { k: 'unit', l: 'Enhet', t: 'text', ph: 'videor, kr, pass', half: 1 }, { k: 'area', l: 'Område', t: 'select', o: C.AREAS, half: 1 }],
       def: () => ({ title: '', current: 0, target: 10, unit: '', area: '' }) },
+    ahead: { coll: 'ahead', label: 'Att se fram emot', fields: [
+      { k: 'title', l: 'Vad', t: 'text', req: 1, ph: 'Till exempel Norrköpings stadslopp' },
+      { k: 'date', l: 'Datum', t: 'date', half: 1 }, { k: 'time', l: 'Klockan (valfritt)', t: 'time', half: 1 },
+      { k: 'kind', l: 'Typ', t: 'select', o: AHEAD_KINDS, half: 1 }, { k: 'distance', l: 'Distans (valfritt)', t: 'text', ph: '10 km', half: 1 },
+      { k: 'place', l: 'Plats (valfritt)', t: 'text' }, { k: 'note', l: 'Anteckning (valfritt)', t: 'text' }],
+      def: () => ({ title: '', date: '', time: '', kind: 'lopp', distance: '', place: '', note: '', added: todayStr() }) },
     ach: { coll: 'ach', label: 'Prestation', fields: [
       { k: 'title', l: 'Vad har du åstadkommit', t: 'text', req: 1 }, { k: 'date', l: 'När', t: 'date' }, { k: 'note', l: 'Anteckning', t: 'text' }],
       def: () => ({ title: '', date: todayStr(), note: '' }) },
@@ -1597,7 +1642,7 @@
       { k: 'i2', l: 'Investera (%) efter målet', t: 'number' }] },
     rec: { single: 'rec', label: 'Veckomål för inspelning', fields: [{ k: 'target', l: 'Antal sångvideor per vecka', t: 'number' }] }
   };
-  const ADD_ORDER = ['event', 'todo', 'remind', 'spend', 'income', 'fixed', 'wish', 'goal'];
+  const ADD_ORDER = ['event', 'todo', 'remind', 'spend', 'income', 'fixed', 'wish', 'goal', 'ahead'];
 
   let sheetState = null, delArmed = false, submitArmed = false, approveArmed = false, lastFocus = null;
   function fieldHtml(f, v, hide) {

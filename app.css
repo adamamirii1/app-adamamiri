@@ -817,3 +817,20 @@ details.inact > summary { font-size: 11.5px; font-weight: 500; letter-spacing: .
 .ci-sum .row:first-child { border-top: 0; }
 .form .field small { display: block; font-size: 11.5px; margin-top: 4px; }
 @media (max-width: 340px) { .mny { grid-template-columns: 1fr; } }
+
+/* Att se fram emot */
+.row.ahead { display: flex; align-items: center; gap: 12px; text-align: left; }
+.row.ahead .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.row.ahead .main b { font-weight: 600; overflow-wrap: anywhere; }
+.row.ahead .main small { color: var(--muted); overflow-wrap: anywhere; }
+.row.ahead .ah-run { color: var(--ok) !important; }
+.ah-ic { font-size: 22px; width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 12px; background: var(--glass2); }
+.ah-d { flex: none; display: flex; flex-direction: column; align-items: flex-end; font-size: 22px; font-weight: 600; line-height: 1; color: var(--acc, var(--ink)); }
+.ah-d small { font-size: 10px; font-weight: 500; color: var(--muted); margin-top: 3px; letter-spacing: .04em; text-transform: uppercase; }
+.ah-d.soon { color: var(--warn); }
+.row.ahead.past { opacity: .55; }
+.row.ahead.past .ah-d { color: var(--ok); }
+.ah-done { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+.ahd .big { margin-top: 6px; }
+.ahd .big .unit { font-size: .45em; font-weight: 500; color: var(--muted); }
+.ahd .sm b { font-weight: 600; }
