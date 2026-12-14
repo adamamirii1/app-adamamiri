@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261211a';
+  const APP_VERSION = '20261214a';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -964,6 +964,22 @@
     return ec + pd;
   }
 
+
+  /* 6b. sparande: buffert mot målet, investerat (tas aldrig ut) och påminnelse om månadsavstämning */
+  function moneyCard() {
+    const V = C.moneyView(), cym = C.checkYm(), due = cym && !C.checkedIn(cym);
+    const bp = V.target > 0 ? V.saved / V.target : 0;
+    const buf = '<button class="mny-c" data-go="ke:ekonomi"><small><i class="lg" style="background:var(--c-buf)"></i>Buffert</small><b>' + cnt(V.saved, esc(kr(V.saved)), 'kr') + '</b>' +
+      '<span class="sm">' + (V.target > 0 ? (V.reached ? 'Målet ' + esc(kr(V.target)) + ' är nått' : Math.round(V.pct) + ' % av ' + esc(kr(V.target))) : 'Inget mål satt') + '</span>' +
+      '<span class="gbar"><i style="--p:' + Math.max(0, Math.min(1, bp)).toFixed(3) + '"></i></span></button>';
+    const shown = V.value != null ? V.value : V.invested;
+    const chg = V.ret != null ? '<span class="chg ' + (V.ret >= 0 ? 'up' : 'down') + '">' + (V.ret >= 0 ? '▲ +' : '▼ −') + esc(kr(Math.abs(V.ret))) + ' (' + esc(pctFmt(Math.abs(V.retPct))) + ')</span>' : '';
+    const inv = '<button class="mny-c" data-go="ke:ekonomi"><small><i class="lg" style="background:var(--c-inv)"></i>Investerat</small><b>' + cnt(shown, esc(kr(shown)), 'kr') + '</b>' +
+      '<span class="sm">' + (V.value != null ? 'värde nu · ' + esc(kr(V.invested)) + ' insatt' : V.holdings.length ? 'insatt · lägg in värdet' : 'insatt hittills') + '</span>' + chg +
+      '<span class="lock">' + svg('check') + 'Tas aldrig ut</span></button>';
+    const strip = due ? '<button class="ci-strip" data-act="checkin" data-ym="' + esc(cym) + '"><span>Dags att stämma av ' + esc(monthName(cym)) + '</span>' + svg('chev', 'chev') + '</button>' : '';
+    return '<section class="g money full">' + lab('Sparande') + '<span class="mny">' + buf + inv + '</span>' + strip + '</section>';
+  }
   /* 7. viktigast idag: daterat (försenat + idag) först, sedan högprioriterat utan datum. Utan datum är aldrig försenat. */
   function homeTasks() {
     const today = todayStr();
@@ -1025,7 +1041,7 @@
   function viewHemIdag() {
     let h = '';
     if (S.sample) h += sampleBanner();
-    h += '<div class="hgrid">' + heroCard() + weatherCard() + tiktokHome() + weekCard() + econCards() + tasksCard() + careerCard() + sleepCard() + todayCard() + '</div>';
+    h += '<div class="hgrid">' + heroCard() + weatherCard() + tiktokHome() + weekCard() + econCards() + moneyCard() + tasksCard() + careerCard() + sleepCard() + todayCard() + '</div>';
     return h;
   }
   function viewHemVecka() {
@@ -1218,9 +1234,18 @@
     ab += '<div class="small muted note">' + (A.phase === 1 ? 'Steg 1: bygg buffert till ' + kr(B.target) + '. Fördelning ' + esc(sp.b1) + ' / ' + esc(sp.l1) + ' / ' + esc(sp.i1) + '.' : 'Steg 2: bufferten är nådd. Fördelning ' + esc(sp.b2) + ' / ' + esc(sp.l2) + ' / ' + esc(sp.i2) + '.') + (A.over > 0 ? ' ' + kr(A.over) + ' som översteg buffertmålet går till investering.' : '') + '</div>';
     h += card('Så fördelas lönen', ab, link('data-edit="split:s"', 'Ändra'));
 
-    h += card('Buffert', '<div><b class="big md">' + kr(B.saved) + '</b> <span class="muted">av ' + kr(B.target) + '</span></div><div class="bar"><i style="width:' + C.pct(B.saved, B.target) + '%"></i></div>' +
-      '<div class="small muted">' + (E.remaining <= 0 ? 'Målet är nått.' : (A.buf > 0 ? 'Med lönen i ' + esc(monthName(ym)) + ' (' + kr(A.buf) + ' till buffert) är du framme om ungefär ' + Math.ceil(E.remaining / A.buf) + ' löner.' : 'Lägg in lön eller pass så räknar jag ut när du är framme.')) + '</div>', link('data-edit="buffer:b"', 'Uppdatera'));
-    h += card('Investeringar', '<div><b class="big md">' + kr(B.invested) + '</b> <span class="muted">investerat hittills</span></div><div class="small muted note">Planerat av lönen i ' + esc(monthName(ym)) + ': ' + kr(A.inv) + ' i indexfonder och aktier.</div>', link('data-edit="buffer:b"', 'Uppdatera'));
+    const V = C.moneyView();
+    let bb = '<div><b class="big md">' + kr(V.saved) + '</b> <span class="muted">av ' + kr(B.target) + '</span></div><div class="bar"><i style="width:' + C.pct(B.saved, B.target) + '%"></i></div>' +
+      '<div class="small muted">' + (E.remaining <= 0 ? 'Målet är nått.' : (A.buf > 0 ? 'Med lönen i ' + esc(monthName(ym)) + ' (' + kr(A.buf) + ' till buffert) är du framme om ungefär ' + Math.ceil(E.remaining / A.buf) + ' löner.' : 'Lägg in lön eller pass så räknar jag ut när du är framme.')) + '</div>';
+    const cym = C.checkYm() || todayStr().slice(0, 7);
+    bb += '<div class="btns"><button class="btn" data-act="checkin" data-ym="' + esc(cym) + '">' + (C.checkedIn(cym) ? 'Stäm av ' + esc(monthName(cym)) + ' igen' : 'Stäm av ' + esc(monthName(cym))) + '</button></div>';
+    if (V.log.length) bb += '<div class="sec-title">Historik</div><div class="mlog">' + V.log.slice(0, 6).map((x) => '<div class="row static"><span class="main"><b>' + esc(C.MLOGL[x.kind] || x.kind) + '</b><small>' + esc(C.dshort(x.date)) + (x.note ? ' · ' + esc(x.note) : '') + '</small></span><span class="amt ' + (x.kind === 'buf_out' ? 'neg' : 'pos') + '">' + (x.kind === 'buf_out' ? '−' : '+') + kr(x.amount) + '</span></div>').join('') + '</div>';
+    h += card('Buffert', bb, link('data-edit="buffer:b"', 'Korrigera'));
+    let ib = '<div class="grid2"><div class="num"><small>Insatt hittills</small><b>' + kr(V.invested) + '</b></div><div class="num"><small>Värde nu</small><b>' + (V.value != null ? kr(V.value) : '–') + '</b></div></div>';
+    if (V.ret != null) ib += '<div class="chg ' + (V.ret >= 0 ? 'up' : 'down') + '">' + (V.ret >= 0 ? '▲ +' : '▼ −') + kr(Math.abs(V.ret)) + ' (' + pctFmt(Math.abs(V.retPct)) + ') sedan start</div>';
+    ib += V.holdings.length ? '<div class="sec-title">Innehav</div>' + V.holdings.map((x) => '<button class="row" data-edit="holding:' + esc(x.id) + '"><span class="main"><b>' + esc(x.name) + exTag(x) + '</b><small>' + esc([C.HKINDS.filter((k) => k[0] === x.kind).map((k) => k[1])[0], x.acct, x.valueAt ? 'värde ' + C.dshort(x.valueAt) : ''].filter(Boolean).join(' · ')) + '</small></span><span class="amt">' + (+x.value > 0 ? kr(x.value) : '–') + '</span></button>').join('') : empty('Lägg in dina fonder och aktier så ser du värdet här och på startsidan.');
+    ib += '<div class="small muted note">Planerat av lönen i ' + esc(monthName(ym)) + ': ' + kr(A.inv) + ' i indexfonder och aktier. Investeringar tas aldrig ut, de ska bara växa.</div>';
+    h += card('Investeringar', ib, link('data-add="holding"', 'Lägg till'));
 
     h += spendCard(ym, A.life);
 
@@ -1550,7 +1575,12 @@
     sleep: { single: 'sleep', label: 'Sömnrutin', fields: [
       { k: 'wake', l: 'Vanlig väcktid', t: 'time', half: 1 }, { k: 'hours', l: 'Timmar sömn', t: 'number', half: 1 },
       { k: 'prep', l: 'Minuter från vakna till på plats', t: 'number', half: 1 }, { k: 'range', l: 'Tiden får variera (min)', t: 'number', half: 1 }] },
-    buffer: { single: 'buffer', label: 'Buffert och investeringar', fields: [
+    holding: { coll: 'holdings', label: 'Innehav', fields: [
+      { k: 'name', l: 'Namn', t: 'text', req: 1, ph: 'Till exempel Avanza Global' },
+      { k: 'kind', l: 'Typ', t: 'select', o: C.HKINDS, half: 1 }, { k: 'acct', l: 'Konto', t: 'select', o: C.HACCTS, half: 1 },
+      { k: 'value', l: 'Värde nu (kr)', t: 'number' }, { k: 'note', l: 'Anteckning', t: 'text' }],
+      def: () => ({ name: '', kind: 'fond', acct: 'ISK', value: 0, valueAt: todayStr(), note: '' }) },
+    buffer: { single: 'buffer', label: 'Korrigera buffert och investeringar', fields: [
       { k: 'target', l: 'Buffertmål (kr)', t: 'number' }, { k: 'saved', l: 'Buffert sparad hittills (kr)', t: 'number', half: 1 }, { k: 'invested', l: 'Investerat hittills (kr)', t: 'number', half: 1 }] },
     pay: { single: 'pay', label: 'Lönuppgifter', fields: [
       { k: 'jRate', l: 'Jysk timlön (kr)', t: 'number', half: 1 }, { k: 'jOb', l: 'OB-tillägg Jysk (%)', t: 'number', half: 1 },
@@ -1642,6 +1672,7 @@
         const old = S[T.coll][i], extra = { ex: 0, src: '' };
         if (st.type === 'lift' && String(out.w) !== String(old.w)) { extra.prev = (old.prev || []).concat([{ w: old.w, date: old.date }]).slice(-20); extra.date = todayStr(); }
         if ((st.type === 'pageup' || st.type === 'book') && +out.page !== +old.page) extra.lastRead = todayStr();
+        if (st.type === 'holding' && +out.value !== +old.value) extra.valueAt = todayStr();
         S[T.coll][i] = Object.assign({}, old, out, extra);
       }
     } else {
@@ -1652,6 +1683,36 @@
     closeSheet(); save(); render(); toast('Sparat');
   }
 
+
+  /* ---------- månadsavstämning: buffert in/ut och investerat (investeringar kan aldrig tas ut) ---------- */
+  function openCheckin(ym) {
+    ym = ym && /^\d{4}-\d{2}$/.test(ym) ? ym : (C.checkYm() || todayStr().slice(0, 7));
+    const E = C.econMonth(ym), A = E.A, M = C.spendMonth(ym, A.life), V = C.moneyView();
+    const left = A.life - M.total;
+    sheetState = { type: 'checkin', ym, plan: { buf: Math.round(A.buf), inv: Math.round(A.inv) } };
+    const num = (id, l, ph, help) => '<div class="field half"><label for="' + id + '">' + esc(l) + '</label><input id="' + id + '" type="text" inputmode="decimal" autocomplete="off" data-num="1" placeholder="' + esc(ph) + '">' + (help ? '<small class="muted">' + esc(help) + '</small>' : '') + '</div>';
+    let h = sheetHead('Stäm av ' + monthName(ym));
+    h += '<div class="ci-sum">' +
+      '<div class="row static"><span class="main"><b>Planen för lönen</b><small>' + esc(kr(A.buf)) + ' till buffert · ' + esc(kr(A.inv)) + ' att investera</small></span></div>' +
+      (A.life > 0 ? '<div class="row static"><span class="main"><b>Fickpengar kvar</b><small>' + esc(kr(A.life)) + ' planerat, ' + esc(kr(M.total)) + ' använt</small></span><span class="amt' + (left < 0 ? ' neg' : ' pos') + '">' + (left < 0 ? '−' : '') + kr(Math.abs(left)) + '</span></div>' : '') +
+      '<div class="row static"><span class="main"><b>Buffert nu</b><small>' + esc(kr(V.saved)) + ' av ' + esc(kr(V.target)) + '</small></span></div></div>';
+    h += '<form id="checkinForm" class="form" novalidate>' +
+      num('ci_in', 'Till bufferten (kr)', String(Math.round(A.buf) || 0), 'Planens del plus det du sparat av fickpengarna') +
+      num('ci_inv', 'Investerat (kr)', String(Math.round(A.inv) || 0), 'Det du satt in i fonder och aktier') +
+      num('ci_out', 'Taget ur bufferten (kr)', '0', 'Bara om du behövde använda den') +
+      '<div class="field"><label for="ci_note">Varför togs pengar ur bufferten?</label><input id="ci_note" type="text" placeholder="Krävs bara om du tog ur bufferten"></div>' +
+      '<div class="field"><button class="btn ghost wide" type="button" data-act="ciplan">Fyll i enligt planen</button></div>' +
+      '<div class="field"><div class="small muted">Investeringar tas aldrig ut, därför finns ingen ruta för det. Allt sparas i historiken under Ekonomi.</div></div>' +
+      formBtns(false) + '</form>';
+    showSheet(h, 'Månadsavstämning');
+  }
+  function submitCheckin() {
+    const st = sheetState; if (!st || st.type !== 'checkin') return;
+    const v = (id) => { const el = $('#' + id); return el ? el.value.trim() : ''; };
+    const err = C.applyCheckin({ ym: st.ym, date: todayStr(), bufIn: v('ci_in'), bufOut: v('ci_out'), inv: v('ci_inv'), note: v('ci_note') });
+    if (err) { const old = $('#sheet .banner.err'); if (old) old.remove(); sheetMsg(err); return; }
+    closeSheet(); save(); render(); toast(monthName(st.ym).replace(/^./, (c) => c.toUpperCase()) + ' är avstämd');
+  }
   /* ---------- karriär: jobbdetalj, godkännande, inskickad ---------- */
   function sheetMsg(t) { const s = $('#sheet'); if (s) { const d = document.createElement('div'); d.className = 'banner err'; d.textContent = t; const head = s.querySelector('.sheet-head'); s.insertBefore(d, head ? head.nextSibling : s.firstChild); } }
   /* historik slås ihop append-only från det färska dokumentet (dubbletter på at+status+note tas bort) */
@@ -2201,6 +2262,8 @@
       if (a === 'plus') plusAction();
       else if (a === 'settings') openSettings();
       else if (a === 'weather') { openWeather(); refreshWeather(false); }
+      else if (a === 'checkin') whenSynced(() => openCheckin(d.ym));
+      else if (a === 'ciplan') { const st = sheetState; if (st && st.plan) { const a1 = $('#ci_in'), a2 = $('#ci_inv'); if (a1) a1.value = st.plan.buf; if (a2) a2.value = st.plan.inv; } }
       else if (a === 'kemenu') openKeMenu();
       else if (a === 'export') exportAll();
       else if (a === 'addjob') openJobAdd();
@@ -2282,6 +2345,7 @@
   document.addEventListener('submit', (e) => {
     const id = e.target.id;
     if (id === 'sheetForm') { e.preventDefault(); whenSynced(submitSheet); }
+    else if (id === 'checkinForm') { e.preventDefault(); whenSynced(submitCheckin); }
     else if (id === 'jobForm') { e.preventDefault(); saveJob(); }
     else if (id === 'jobAddForm') { e.preventDefault(); addJob(); }
     else if (id === 'empForm') { e.preventDefault(); saveEmp(); }

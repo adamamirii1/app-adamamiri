@@ -797,3 +797,23 @@ details.inact > summary { font-size: 11.5px; font-weight: 500; letter-spacing: .
   .tasks .row { gap: 9px; }
   .wx-side .sm { font-size: 11.5px; }
 }
+
+/* ---------- Hem: sparande (buffert + investerat) ---------- */
+.money { gap: 6px; }
+.mny { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+.mny-c { display: flex; flex-direction: column; align-items: stretch; gap: 2px; text-align: left; min-width: 0; padding: 12px 12px 13px; border-radius: 16px; background: var(--surface2); border: 1px solid var(--line); color: var(--ink); transition: transform .18s var(--ease), border-color .25s; }
+.mny-c:active { transform: scale(.98); }
+.mny-c small { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.mny-c > b { font-family: var(--mono); font-weight: 300; font-size: 22px; letter-spacing: -.03em; line-height: 1.15; margin-top: 6px; overflow-wrap: anywhere; }
+.mny-c .gbar { margin-top: 10px; }
+.mny-c .chg { margin-top: 2px; }
+.lock { display: inline-flex; align-items: center; gap: 4px; margin-top: auto; padding-top: 8px; font-size: 11px; color: var(--c-inv); letter-spacing: .02em; }
+.lock .ic { width: 12px; height: 12px; }
+.ci-strip { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 11px 14px; border-radius: 14px; background: var(--gold-soft); color: var(--acc); font-size: 14px; font-weight: 500; text-align: left; width: 100%; }
+.ci-strip .chev { width: 16px; height: 16px; flex: none; }
+.amt.pos { color: var(--ok); }
+.amt.neg { color: var(--crit); }
+.ci-sum { margin: 4px 0 10px; }
+.ci-sum .row:first-child { border-top: 0; }
+.form .field small { display: block; font-size: 11.5px; margin-top: 4px; }
+@media (max-width: 340px) { .mny { grid-template-columns: 1fr; } }

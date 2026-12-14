@@ -35,7 +35,7 @@
   /* ---------- state: samma form som gamla appen ---------- */
   C.normalize = function (s) {
     s = s && typeof s === 'object' ? s : {};
-    ['events', 'tasks', 'income', 'fixed', 'wishes', 'goals', 'ach', 'mplans', 'mig', 'books', 'bnotes', 'workouts', 'lifts', 'payins', 'spend'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+    ['events', 'tasks', 'income', 'fixed', 'wishes', 'goals', 'ach', 'mplans', 'mig', 'books', 'bnotes', 'workouts', 'lifts', 'payins', 'spend', 'holdings', 'moneylog'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
     if (!s.spendLimits || typeof s.spendLimits !== 'object' || Array.isArray(s.spendLimits)) s.spendLimits = {};
     s.buffer = s.buffer || { target: 0, saved: 0, monthly: 0 };
     s.rec = s.rec || { target: 3, log: [] };
@@ -274,6 +274,49 @@
     const out = []; let m = ym;
     for (let i = 0; i < n; i++) { out.unshift({ ym: m, total: C.sum(C.spendIn(m), 'amount') }); m = C.prevYm(m); }
     return out;
+  };
+
+  /* ---------- sparande: buffert, investeringar och månadsavstämning (tillagt 2026-12-14) ----------
+     S.holdings[] = innehav {id, name, kind, acct, value (kr, värde nu), valueAt, note}
+     S.moneylog[] = historik {id, date, ym, kind: 'buf_in' | 'buf_out' | 'inv_in' | 'check', amount, note, src}
+     S.buffer.saved / S.buffer.invested är fortfarande summorna. Investeringar tas aldrig ut: det finns ingen väg att minska dem i avstämningen. */
+  C.HKINDS = [['fond', 'Fond'], ['etf', 'ETF'], ['aktie', 'Aktie']];
+  C.HACCTS = [['ISK', 'ISK'], ['AF', 'Aktie- och fondkonto']];
+  C.MLOGL = { buf_in: 'Till bufferten', buf_out: 'Ur bufferten', inv_in: 'Investerat', check: 'Avstämd' };
+  /* vilken månad som ska stämmas av: från den 20:e till den 5:e nästa månad, annars ingen */
+  C.checkYm = function (now) {
+    now = now || new Date();
+    const ym = ymd(now).slice(0, 7), d = now.getDate();
+    return d >= 20 ? ym : d <= 5 ? C.prevYm(ym) : '';
+  };
+  C.checkedIn = (ym) => S.moneylog.some((x) => x && x.kind === 'check' && x.ym === ym);
+  C.moneyView = function () {
+    const B = S.buffer || {}, saved = Math.max(0, +B.saved || 0), target = Math.max(0, +B.target || 0), invested = Math.max(0, +B.invested || 0);
+    const H = S.holdings.filter((h) => h && typeof h === 'object');
+    const valued = H.filter((h) => +h.value > 0);
+    const value = valued.length ? C.sum(valued, 'value') : null;
+    const ret = value != null && invested > 0 ? value - invested : null;
+    const log = S.moneylog.filter((x) => x && x.kind !== 'check').slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    return { saved, target, pct: target > 0 ? Math.min(100, saved / target * 100) : 0, reached: target > 0 && saved >= target, invested, value, ret, retPct: ret != null ? ret / invested * 100 : null, holdings: H, log };
+  };
+  /* månadsavstämning: in = till bufferten, out = taget ur bufferten (kräver anledning), inv = investerat. Returnerar fel som text, annars ''. */
+  C.applyCheckin = function (o) {
+    const num = (v) => { const n = Number(String(v == null ? '' : v).replace(/\s/g, '').replace(',', '.')); return isFinite(n) ? n : NaN; };
+    const bIn = o.bufIn === '' || o.bufIn == null ? 0 : num(o.bufIn), bOut = o.bufOut === '' || o.bufOut == null ? 0 : num(o.bufOut), inv = o.inv === '' || o.inv == null ? 0 : num(o.inv);
+    if ([bIn, bOut, inv].some((n) => isNaN(n))) return 'Skriv beloppen med siffror.';
+    if (bIn < 0 || bOut < 0 || inv < 0) return 'Beloppen kan inte vara negativa. Skriv det du tagit ur bufferten i rutan för det.';
+    const note = String(o.note || '').trim();
+    if (bOut > 0 && !note) return 'Skriv varför du tog pengar ur bufferten.';
+    const saved = +S.buffer.saved || 0;
+    if (bOut > saved + bIn) return 'Du kan inte ta ut mer än det som finns i bufferten (' + kr(saved + bIn) + ').';
+    const date = o.date || ymd(new Date()), ym = o.ym || date.slice(0, 7), mk = (kind, amount) => ({ id: uid(), date, ym, kind, amount: Math.round(amount), note: kind === 'buf_out' || kind === 'check' ? note : '', src: o.src || 'app' });
+    if (bIn > 0) S.moneylog.push(mk('buf_in', bIn));
+    if (bOut > 0) S.moneylog.push(mk('buf_out', bOut));
+    if (inv > 0) S.moneylog.push(mk('inv_in', inv));
+    S.moneylog.push(mk('check', 0));
+    S.buffer.saved = Math.round(saved + bIn - bOut);
+    S.buffer.invested = Math.round((+S.buffer.invested || 0) + inv);
+    return '';
   };
   /* Nästa lönedag från idag (den 25:e, eller bankdagen före) */
   C.nextPayday = function (now) {
