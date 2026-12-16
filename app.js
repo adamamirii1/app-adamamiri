@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261216b';
+  const APP_VERSION = '20261216c';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -665,8 +665,18 @@
       '<button class="main" data-edit="' + (t.kind === 'remind' ? 'remind' : 'todo') + ':' + esc(t.id) + '"><b>' + esc(t.title) + exTag(t) + '</b>' + (sub ? '<small>' + sub + '</small>' : '') + '</button>' +
       '<span class="pills">' + (di.txt && !t.done ? '<span class="pill ' + di.cls + '">' + esc(di.txt) + '</span>' : '') + prio + '</span></div>';
   }
+  /* mål med auto: 'savings' följer buffert + investerat automatiskt (sparmålet för året) */
+  function goalCur(g) { if (g.auto === 'savings') { const V = C.moneyView(); return Math.round(V.saved + V.invested); } return g.current; }
   function goalRow(g) {
-    return '<button class="row goal" data-edit="goal:' + esc(g.id) + '"><span class="goal-top"><b>' + esc(g.title) + exTag(g) + '</b><span class="muted small nowrap">' + esc(g.current) + ' / ' + esc(g.target) + ' ' + esc(g.unit) + '</span></span><span class="bar"><i style="width:' + C.pct(g.current, g.target) + '%"></i></span></button>';
+    const cur = goalCur(g), isKr = g.auto === 'savings';
+    const nums = isKr ? esc(kr(cur)) + ' / ' + esc(kr(+g.target || 0)) : esc(cur) + ' / ' + esc(g.target) + ' ' + esc(g.unit);
+    let sub = '';
+    if (isKr && isYmd(g.due)) {
+      const p = g.due.split('-').map(Number), now = new Date(), months = Math.max(1, (p[0] - now.getFullYear()) * 12 + (p[1] - 1 - now.getMonth()) + 1);
+      const left = Math.max(0, (+g.target || 0) - cur);
+      sub = '<small class="muted">' + (left > 0 ? 'Buffert + investerat, räknas automatiskt · ≈ ' + esc(kr(left / months)) + ' i månaden till ' + esc(C.fdate(g.due)) : 'Målet är nått!') + '</small>';
+    }
+    return '<button class="row goal" data-edit="goal:' + esc(g.id) + '"><span class="goal-top"><b>' + esc(g.title) + exTag(g) + '</b><span class="muted small nowrap">' + nums + '</span></span>' + sub + '<span class="bar"><i style="width:' + C.pct(cur, g.target) + '%"></i></span></button>';
   }
   function jobRow(j, o) {
     const dl = isSpont(j) ? 'ingen sista ansökningsdag' : j.deadline ? 'sista dag ' + C.dshort(j.deadline) : 'sista dag okänd';
@@ -1004,7 +1014,9 @@
       '<span class="sm">' + (V.value != null ? 'värde nu · ' + esc(kr(V.invested)) + ' insatt' : V.holdings.length ? 'insatt · lägg in värdet' : 'insatt hittills') + '</span>' + chg +
       '<span class="lock">' + svg('check') + 'Tas aldrig ut</span></button>';
     const strip = due ? '<button class="ci-strip" data-act="checkin" data-ym="' + esc(cym) + '"><span>Dags att stämma av ' + esc(monthName(cym)) + '</span>' + svg('chev', 'chev') + '</button>' : '';
-    return '<section class="g money full">' + lab('Sparande') + '<span class="mny">' + buf + inv + '</span>' + strip + '</section>';
+    const sg = S.goals.filter((g) => g.auto === 'savings' && +g.target > 0)[0];
+    const goal = sg ? (() => { const cur = goalCur(sg), p = Math.max(0, Math.min(1, cur / sg.target)); return '<button class="sv-goal" data-go="mal:mal"><span><b>' + esc(sg.title) + '</b><small class="mono">' + esc(kr(cur)) + ' av ' + esc(kr(sg.target)) + ' · ' + Math.round(p * 100) + ' %</small></span><span class="gbar"><i style="--p:' + p.toFixed(3) + '"></i></span></button>'; })() : '';
+    return '<section class="g money full">' + lab('Sparande') + '<span class="mny">' + buf + inv + '</span>' + goal + strip + '</section>';
   }
   /* 7. viktigast idag: daterat (försenat + idag) först, sedan högprioriterat utan datum. Utan datum är aldrig försenat. */
   function homeTasks() {
