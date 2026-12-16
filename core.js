@@ -231,8 +231,31 @@
   };
   /* lön som betalas ut i månad ym = arbete i månaden innan (eller manuellt belopp) */
   C.payoutFor = function (ym) {
-    const man = S.payins.filter((x) => x.month === ym)[0], from = C.prevYm(ym), R = C.monthPay(from);
-    return { net: (man ? (+man.amount || 0) : R.net) + R.other, manual: man || null, R, from };
+    const man = C.payinsFor(ym), from = C.prevYm(ym), R = C.monthPay(from);
+    return { net: (man.length ? C.sum(man, 'amount') : R.net) + R.other, manual: man.length ? man[0] : null, manualList: man, R, from };
+  };
+  /* ---------- lönedag: riktiga utbetalningar (S.payins) fördelas när de har kommit ----------
+     payin = {id, month: 'YYYY-MM' (utbetalningsmånad), amount (kr efter skatt), employer, date (när den kom), done, doneAt}
+     Lönen kan komma olika dagar, så kortet styrs av när en utbetalning registreras, inte av ett datum. */
+  C.payinsFor = (ym) => S.payins.filter((x) => x && x.month === ym && (+x.amount || 0) > 0);
+  C.payYm = function (now) {
+    now = now || new Date();
+    const ym = ymd(now).slice(0, 7), d = now.getDate();
+    return d >= 18 ? ym : d <= 8 ? C.prevYm(ym) : '';
+  };
+  C.payPlan = function (ym) {
+    const all = C.payinsFor(ym), pending = all.filter((x) => !x.done), first = !all.some((x) => x.done);
+    const q = ym.split('-'), end = ymd(new Date(+q[0], +q[1], 0));
+    const fixed = first ? C.sum(C.fixedActive(end), 'amount') : 0, base = C.sum(pending, 'amount');
+    return { ym, all, pending, base, fixed, A: C.alloc(base, fixed) };
+  };
+  C.applyPayPlan = function (ym, date) {
+    const P = C.payPlan(ym);
+    if (!P.pending.length) return 'Ingen ny lön att fördela.';
+    const err = C.applyCheckin({ ym, date, bufIn: Math.round(P.A.buf), inv: Math.round(P.A.inv), src: 'lonedag' });
+    if (err) return err;
+    P.pending.forEach((x) => { x.done = true; x.doneAt = date || ymd(new Date()); x.plan = { buf: Math.round(P.A.buf), inv: Math.round(P.A.inv), life: Math.round(P.A.life), fixed: Math.round(P.fixed) }; });
+    return '';
   };
   C.fixedActive = (endStr) => S.fixed.filter((f) => !f.from || f.from <= endStr);
   C.alloc = function (net, fixedSum) {

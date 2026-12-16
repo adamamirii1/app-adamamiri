@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261216a';
+  const APP_VERSION = '20261216b';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -965,9 +965,35 @@
   }
 
 
+  /* 6a. lönedag: när lönen har kommit visas exakt vad som ska flyttas. Lönen kan komma olika dagar,
+     så kortet utgår från registrerade utbetalningar, inte från ett fast datum. */
+  const EMPL = { jysk: 'Jysk', medley: 'Medley', annat: 'Annat' };
+  function payCard() {
+    const ym = C.payYm(); if (!ym) return '';
+    const P = C.payPlan(ym), mn = monthName(ym);
+    if (P.pending.length) {
+      const A = P.A, srcs = P.pending.map((x) => (EMPL[x.employer] || 'Lön') + ' ' + kr(x.amount)).join(' + ');
+      const row = (c, l, sub, v, cls) => '<div class="pd-r"><i class="lg" style="background:' + c + '"></i><span><b>' + esc(l) + '</b><small>' + esc(sub) + '</small></span><span class="mono pd-v' + (cls ? ' ' + cls : '') + '">' + esc(kr(v)) + '</span></div>';
+      let h = '<section class="g payday full">' + lab('Lönen har kommit') +
+        '<span class="pd-in"><span class="big mono">' + cnt(P.base, esc(kr(P.base)), 'kr') + '</span><span class="sm">' + esc(srcs) + '</span></span>';
+      if (P.fixed > 0) h += row('var(--muted)', 'Fasta kostnader', 'stannar på privatkontot', P.fixed, 'neg');
+      h += row('var(--c-buf)', 'Flytta till bufferten', Math.round(S.split[A.phase === 1 ? 'b1' : 'b2']) + ' %' + (A.over > 0 ? ' · målet nås, resten investeras' : ''), Math.round(A.buf)) +
+        row('var(--c-inv)', 'Flytta till Avanza', Math.round(S.split[A.phase === 1 ? 'i1' : 'i2']) + ' % · investera', Math.round(A.inv)) +
+        row('var(--ok)', 'Kvar till dig', Math.round(S.split[A.phase === 1 ? 'l1' : 'l2']) + ' % · fickpengar', Math.round(A.life));
+      h += '<div class="btns pd-b"><button class="btn primary" data-act="paydone" data-ym="' + esc(ym) + '">Klart, jag har flyttat</button>' + link('data-add="payin"', 'Mer lön kom') + '</div></section>';
+      return h;
+    }
+    if (!P.all.length && ym === todayStr().slice(0, 7) && !C.checkedIn(ym)) {
+      const PO = C.payoutFor(ym);
+      return '<section class="g payday wait full">' + lab('Lönen i ' + esc(mn)) + '<span class="sm">Den kan komma olika dagar. Tryck när den har kommit in på kontot, så räknar appen ut exakt vad som ska flyttas.' + (PO.net > 0 ? ' Beräknat ≈ ' + esc(kr(PO.net)) + '.' : '') + '</span>' +
+        '<div class="btns pd-b"><button class="btn primary" data-add="payin">Lönen har kommit</button></div></section>';
+    }
+    return '';
+  }
+
   /* 6b. sparande: buffert mot målet, investerat (tas aldrig ut) och påminnelse om månadsavstämning */
   function moneyCard() {
-    const V = C.moneyView(), cym = C.checkYm(), due = cym && !C.checkedIn(cym);
+    const V = C.moneyView(), cym = C.checkYm(), pym = C.payYm(), due = cym && !C.checkedIn(cym) && !(pym && C.payinsFor(pym).length);
     const bp = V.target > 0 ? V.saved / V.target : 0;
     const buf = '<button class="mny-c" data-go="ke:ekonomi"><small><i class="lg" style="background:var(--c-buf)"></i>Buffert</small><b>' + cnt(V.saved, esc(kr(V.saved)), 'kr') + '</b>' +
       '<span class="sm">' + (V.target > 0 ? (V.reached ? 'Målet ' + esc(kr(V.target)) + ' är nått' : Math.round(V.pct) + ' % av ' + esc(kr(V.target))) : 'Inget mål satt') + '</span>' +
@@ -1080,7 +1106,7 @@
   function viewHemIdag() {
     let h = '';
     if (S.sample) h += sampleBanner();
-    h += '<div class="hgrid">' + heroCard() + weatherCard() + tiktokHome() + weekCard() + econCards() + moneyCard() + tasksCard() + careerCard() + aheadHome() + sleepCard() + todayCard() + '</div>';
+    h += '<div class="hgrid">' + heroCard() + weatherCard() + tiktokHome() + weekCard() + econCards() + payCard() + moneyCard() + tasksCard() + careerCard() + aheadHome() + sleepCard() + todayCard() + '</div>';
     return h;
   }
   function viewHemVecka() {
@@ -1632,9 +1658,10 @@
       { k: 'mRate', l: 'Medley timlön (kr)', t: 'number', half: 1 }, { k: 'tax', l: 'Skatt (%)', t: 'number', half: 1 },
       { k: 'vac', l: 'Semesterersättning (%)', t: 'number', half: 1 },
       { k: 'brkPaid', l: 'Rasten är betald tid', t: 'check' }] },
-    payin: { coll: 'payins', label: 'Lön som betalas ut', fields: [
-      { k: 'month', l: 'Månad', t: 'month', half: 1 }, { k: 'amount', l: 'Belopp efter skatt (kr)', t: 'number', half: 1 }],
-      def: () => ({ month: ui.month, amount: 0 }) },
+    payin: { coll: 'payins', label: 'Lön som har kommit', fields: [
+      { k: 'employer', l: 'Från', t: 'select', o: [['jysk', 'Jysk'], ['medley', 'Medley'], ['annat', 'Annat']], half: 1 }, { k: 'amount', l: 'Belopp in på kontot (kr)', t: 'number', half: 1 },
+      { k: 'date', l: 'Kom in', t: 'date', half: 1 }, { k: 'month', l: 'Lönemånad', t: 'month', half: 1 }],
+      def: () => ({ employer: 'jysk', amount: '', date: todayStr(), month: C.payYm() || todayStr().slice(0, 7), done: false }) },
     split: { single: 'split', label: 'Fördelning', fields: [
       { k: 'b1', l: 'Buffert (%) tills målet är nått', t: 'number', half: 1 }, { k: 'l1', l: 'Vardag (%) tills målet är nått', t: 'number', half: 1 },
       { k: 'i1', l: 'Investera (%) tills målet är nått', t: 'number' },
@@ -2308,6 +2335,7 @@
       else if (a === 'settings') openSettings();
       else if (a === 'weather') { openWeather(); refreshWeather(false); }
       else if (a === 'checkin') whenSynced(() => openCheckin(d.ym));
+      else if (a === 'paydone') whenSynced(() => { const err = C.applyPayPlan(d.ym, todayStr()); if (err) { toast(err); return; } save(); render(); toast('Snyggt! Lönen är fördelad och sparad'); });
       else if (a === 'ciplan') { const st = sheetState; if (st && st.plan) { const a1 = $('#ci_in'), a2 = $('#ci_inv'); if (a1) a1.value = st.plan.buf; if (a2) a2.value = st.plan.inv; } }
       else if (a === 'kemenu') openKeMenu();
       else if (a === 'export') exportAll();

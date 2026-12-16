@@ -834,3 +834,14 @@ details.inact > summary { font-size: 11.5px; font-weight: 500; letter-spacing: .
 .ahd .big { margin-top: 6px; }
 .ahd .big .unit { font-size: .45em; font-weight: 500; color: var(--muted); }
 .ahd .sm b { font-weight: 600; }
+
+/* Lönedag */
+.payday .pd-in { display: flex; flex-direction: column; gap: 2px; margin: 6px 0 8px; }
+.pd-r { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+.pd-r > span:first-of-type { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pd-r b { font-weight: 600; }
+.pd-r small { color: var(--muted); font-size: 12px; }
+.pd-v { font-size: 17px; font-weight: 600; }
+.pd-v.neg { color: var(--muted); }
+.pd-b { display: flex; align-items: center; gap: 14px; margin-top: 10px; flex-wrap: wrap; }
+.payday.wait .sm { display: block; margin-top: 4px; }
