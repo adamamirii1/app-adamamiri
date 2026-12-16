@@ -40,7 +40,7 @@
     s.buffer = s.buffer || { target: 0, saved: 0, monthly: 0 };
     s.rec = s.rec || { target: 3, log: [] };
     s.sleep = s.sleep || { wake: '07:00', hours: 8, prep: 60, range: 60 };
-    s.pay = Object.assign({ jRate: 165, jOb: 100, mRate: 150, tax: 33, vac: 0, brkPaid: false }, s.pay || {});
+    s.pay = Object.assign({ jRate: 165.84, jOb: 100, mRate: 150, tax: 17.4, vac: 0, brkPaid: false }, s.pay || {});
     s.split = Object.assign({ b1: 50, l1: 30, i1: 20, b2: 20, l2: 30, i2: 50 }, s.split || {});
     if (typeof s.buffer.invested !== 'number') s.buffer.invested = 0;
     if (!Array.isArray(s.rec.log)) s.rec.log = [];
@@ -165,30 +165,41 @@
   C.payDate = function (y, m) { let d = new Date(y, m, 25); while (!C.isBankDay(d)) d = addDays(d, -1); return d; };
   C.prevYm = function (ym) { const q = ym.split('-'), d = new Date(+q[0], +q[1] - 2, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); };
 
+  /* Jysk OB enligt lönebeskedet (Handels): vardag 18:15–20 +50 %, efter 20 +70 %,
+     lördag efter 12 samt söndag och röda dagar +jOb % (100 %). Rasten dras först från
+     vanlig tid, sedan från lägsta OB-nivån. obw = OB-timmar viktade med tilläggets storlek. */
   C.shiftParts = function (e, d) {
     const s = toMin(e.start), en = toMin(e.end), total = Math.max(0, en - s), dow = d.getDay();
-    let ob = 0;
-    if (e.cat === 'jysk') {
-      if (dow === 0 || C.isHoliday(d)) ob = total;
-      else if (dow === 6) ob = Math.max(0, en - Math.max(s, 720));
+    const P = (S && S.pay) || {}, top = (P.jOb == null ? 100 : +P.jOb) / 100;
+    const tiers = { 0: 0, 0.5: 0, 0.7: 0 }; tiers[top] = tiers[top] || 0;
+    for (let m = s; m < en; m++) {
+      let k = 0;
+      if (e.cat === 'jysk') {
+        if (dow === 0 || C.isHoliday(d)) k = top;
+        else if (dow === 6) k = m >= 720 ? top : 0;
+        else if (m >= 1200) k = 0.7;
+        else if (m >= 1095) k = 0.5;
+      }
+      tiers[k] = (tiers[k] || 0) + 1;
     }
-    let brk = S.pay.brkPaid ? 0 : (+e.brk || 0), norm = total - ob;
-    const t = Math.min(norm, brk);
-    norm -= t; brk -= t; ob -= Math.min(ob, brk);
-    return { norm: norm / 60, ob: ob / 60 };
+    let brk = P.brkPaid ? 0 : (+e.brk || 0);
+    Object.keys(tiers).map(Number).sort((a, b) => a - b).forEach((k) => { const t = Math.min(tiers[k], brk); tiers[k] -= t; brk -= t; });
+    let ob = 0, obw = 0;
+    Object.keys(tiers).forEach((k) => { if (+k > 0) { ob += tiers[k]; obw += tiers[k] * +k; } });
+    return { norm: tiers[0] / 60, ob: ob / 60, obw: obw / 60, total: total / 60 };
   };
   C.monthPay = function (ym) {
     const p = ym.split('-'), y = +p[0], m = +p[1] - 1, n = new Date(y, m + 1, 0).getDate();
-    const r = { jn: 0, jo: 0, mh: 0, shifts: 0 }, P = S.pay;
+    const r = { jn: 0, jo: 0, jw: 0, mh: 0, shifts: 0 }, P = S.pay;
     for (let i = 1; i <= n; i++) {
       const d = new Date(y, m, i);
       C.eventsOn(d).forEach((e) => {
         if (!e.start || !e.end) return;
-        if (e.cat === 'jysk') { const a = C.shiftParts(e, d); r.jn += a.norm; r.jo += a.ob; r.shifts++; }
+        if (e.cat === 'jysk') { const a = C.shiftParts(e, d); r.jn += a.norm; r.jo += a.ob; r.jw += a.obw; r.shifts++; }
         else if (e.cat === 'medley') { const b = C.shiftParts(e, d); r.mh += b.norm + b.ob; r.shifts++; }
       });
     }
-    r.jnPay = r.jn * P.jRate; r.joPay = r.jo * P.jRate * (1 + P.jOb / 100); r.mPay = r.mh * P.mRate;
+    r.jnPay = r.jn * P.jRate; r.joPay = (r.jo + r.jw) * P.jRate; r.mPay = r.mh * P.mRate;
     r.gross = r.jnPay + r.joPay + r.mPay;
     r.vacPay = r.gross * (P.vac / 100);
     r.taxAmt = (r.gross + r.vacPay) * (P.tax / 100);
@@ -199,7 +210,7 @@
   /* jobbpass en vecka (måndag + 6 dagar): timmar per dag och lön med samma timlön, OB, semesterersättning och skatt som monthPay */
   C.weekWork = function (mon) {
     const P = S.pay, days = [];
-    const r = { jn: 0, jo: 0, mh: 0, shifts: 0 };
+    const r = { jn: 0, jo: 0, jw: 0, mh: 0, shifts: 0 };
     for (let i = 0; i < 7; i++) {
       const d = addDays(mon, i), list = [];
       C.eventsOn(d).forEach((e) => {
@@ -207,12 +218,12 @@
         list.push({ e, h: C.hours(e) });
         if (!e.start || !e.end) return;
         const a = C.shiftParts(e, d);
-        if (e.cat === 'jysk') { r.jn += a.norm; r.jo += a.ob; } else r.mh += a.norm + a.ob;
+        if (e.cat === 'jysk') { r.jn += a.norm; r.jo += a.ob; r.jw += a.obw; } else r.mh += a.norm + a.ob;
         r.shifts++;
       });
       days.push({ d, ds: ymd(d), list });
     }
-    const gross = r.jn * P.jRate + r.jo * P.jRate * (1 + P.jOb / 100) + r.mh * P.mRate;
+    const gross = r.jn * P.jRate + (r.jo + r.jw) * P.jRate + r.mh * P.mRate;
     const vac = gross * (P.vac / 100), tax = (gross + vac) * (P.tax / 100);
     const hours = days.reduce((s, x) => s + x.list.reduce((a, y) => a + y.h, 0), 0);
     const rated = (+P.jRate || 0) > 0 || (+P.mRate || 0) > 0;

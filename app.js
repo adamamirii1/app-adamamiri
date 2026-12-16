@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261214b';
+  const APP_VERSION = '20261216a';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -1251,7 +1251,7 @@
       if (!PO.manual && R.shifts) {
         let b = '';
         if (R.jn > 0) b += prow('Jysk, ordinarie tid', fmtH(R.jn) + ' × ' + P.jRate + ' kr', kr(R.jnPay));
-        if (R.jo > 0) b += prow('Jysk, OB', fmtH(R.jo) + ' × ' + Math.round(P.jRate * (1 + P.jOb / 100)) + ' kr (lördag efter 12, söndag och röda dagar)', kr(R.joPay));
+        if (R.jo > 0) b += prow('Jysk, OB', fmtH(R.jo) + ' med OB-tillägg (vardag efter 18:15 +50/70 %, lördag efter 12, söndag och röda dagar +' + P.jOb + ' %)', kr(R.joPay));
         if (R.mh > 0) b += prow('Medley', fmtH(R.mh) + ' × ' + P.mRate + ' kr', kr(R.mPay));
         if (P.vac > 0) b += prow('Semesterersättning', P.vac + ' %', kr(R.vacPay));
         b += prow('Före skatt', '', kr(R.gross + R.vacPay)) + prow('Skatt', P.tax + ' %', '−' + kr(R.taxAmt));
@@ -1628,7 +1628,7 @@
     buffer: { single: 'buffer', label: 'Korrigera buffert och investeringar', fields: [
       { k: 'target', l: 'Buffertmål (kr)', t: 'number' }, { k: 'saved', l: 'Buffert sparad hittills (kr)', t: 'number', half: 1 }, { k: 'invested', l: 'Investerat hittills (kr)', t: 'number', half: 1 }] },
     pay: { single: 'pay', label: 'Lönuppgifter', fields: [
-      { k: 'jRate', l: 'Jysk timlön (kr)', t: 'number', half: 1 }, { k: 'jOb', l: 'OB-tillägg Jysk (%)', t: 'number', half: 1 },
+      { k: 'jRate', l: 'Jysk timlön (kr)', t: 'number', half: 1 }, { k: 'jOb', l: 'OB lör/sön/röd dag (%)', t: 'number', half: 1 },
       { k: 'mRate', l: 'Medley timlön (kr)', t: 'number', half: 1 }, { k: 'tax', l: 'Skatt (%)', t: 'number', half: 1 },
       { k: 'vac', l: 'Semesterersättning (%)', t: 'number', half: 1 },
       { k: 'brkPaid', l: 'Rasten är betald tid', t: 'check' }] },
