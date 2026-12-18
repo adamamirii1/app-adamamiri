@@ -40,7 +40,7 @@
     s.buffer = s.buffer || { target: 0, saved: 0, monthly: 0 };
     s.rec = s.rec || { target: 3, log: [] };
     s.sleep = s.sleep || { wake: '07:00', hours: 8, prep: 60, range: 60 };
-    s.pay = Object.assign({ jRate: 165.84, jOb: 100, mRate: 150, tax: 17.4, vac: 0, brkPaid: false }, s.pay || {});
+    s.pay = Object.assign({ jRate: 165.84, jOb: 100, mRate: 150, tax: 17.4, mTax: 30, mVac: 12.5, vac: 0, brkPaid: false }, s.pay || {});
     s.split = Object.assign({ b1: 50, l1: 30, i1: 20, b2: 20, l2: 30, i2: 50 }, s.split || {});
     if (typeof s.buffer.invested !== 'number') s.buffer.invested = 0;
     if (!Array.isArray(s.rec.log)) s.rec.log = [];
@@ -201,8 +201,13 @@
     }
     r.jnPay = r.jn * P.jRate; r.joPay = (r.jo + r.jw) * P.jRate; r.mPay = r.mh * P.mRate;
     r.gross = r.jnPay + r.joPay + r.mPay;
-    r.vacPay = r.gross * (P.vac / 100);
-    r.taxAmt = (r.gross + r.vacPay) * (P.tax / 100);
+    /* Jysk och Medley har olika skatt (Medley är sidoinkomst, 30 %) och Medley betalar ut semesterersättningen varje månad */
+    const jg = r.jnPay + r.joPay;
+    r.jVacPay = jg * ((+P.vac || 0) / 100); r.mVacPay = r.mPay * ((+P.mVac || 0) / 100);
+    r.vacPay = r.jVacPay + r.mVacPay;
+    r.jTax = (jg + r.jVacPay) * ((+P.tax || 0) / 100);
+    r.mTax = (r.mPay + r.mVacPay) * ((P.mTax == null ? +P.tax : +P.mTax) / 100);
+    r.taxAmt = r.jTax + r.mTax;
     r.other = C.sum(S.income, 'amount');
     r.net = r.gross + r.vacPay - r.taxAmt;
     return r;
@@ -223,8 +228,9 @@
       });
       days.push({ d, ds: ymd(d), list });
     }
-    const gross = r.jn * P.jRate + (r.jo + r.jw) * P.jRate + r.mh * P.mRate;
-    const vac = gross * (P.vac / 100), tax = (gross + vac) * (P.tax / 100);
+    const jg = r.jn * P.jRate + (r.jo + r.jw) * P.jRate, mg = r.mh * P.mRate, gross = jg + mg;
+    const jv = jg * ((+P.vac || 0) / 100), mv = mg * ((+P.mVac || 0) / 100), vac = jv + mv;
+    const tax = (jg + jv) * ((+P.tax || 0) / 100) + (mg + mv) * ((P.mTax == null ? +P.tax : +P.mTax) / 100);
     const hours = days.reduce((s, x) => s + x.list.reduce((a, y) => a + y.h, 0), 0);
     const rated = (+P.jRate || 0) > 0 || (+P.mRate || 0) > 0;
     return { days, hours, shifts: r.shifts, gross, net: gross + vac - tax, rated };

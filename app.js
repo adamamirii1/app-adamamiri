@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261216c';
+  const APP_VERSION = '20261218a';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -1291,8 +1291,11 @@
         if (R.jn > 0) b += prow('Jysk, ordinarie tid', fmtH(R.jn) + ' × ' + P.jRate + ' kr', kr(R.jnPay));
         if (R.jo > 0) b += prow('Jysk, OB', fmtH(R.jo) + ' med OB-tillägg (vardag efter 18:15 +50/70 %, lördag efter 12, söndag och röda dagar +' + P.jOb + ' %)', kr(R.joPay));
         if (R.mh > 0) b += prow('Medley', fmtH(R.mh) + ' × ' + P.mRate + ' kr', kr(R.mPay));
-        if (P.vac > 0) b += prow('Semesterersättning', P.vac + ' %', kr(R.vacPay));
-        b += prow('Före skatt', '', kr(R.gross + R.vacPay)) + prow('Skatt', P.tax + ' %', '−' + kr(R.taxAmt));
+        if (R.jVacPay > 0) b += prow('Semesterersättning Jysk', P.vac + ' %', kr(R.jVacPay));
+        if (R.mVacPay > 0) b += prow('Semesterersättning Medley', P.mVac + ' %', kr(R.mVacPay));
+        b += prow('Före skatt', '', kr(R.gross + R.vacPay));
+        if (R.jTax > 0) b += prow('Skatt Jysk', P.tax + ' %', '−' + kr(R.jTax));
+        if (R.mTax > 0) b += prow('Skatt Medley', (P.mTax == null ? P.tax : P.mTax) + ' % (sidoinkomst)', '−' + kr(R.mTax));
         if (R.other) b += prow('Övrig inkomst', '', kr(R.other));
         h += '<details class="calc"><summary>Så räknas det (' + R.shifts + ' pass)</summary>' + b + '</details>';
       }
@@ -1667,8 +1670,9 @@
       { k: 'target', l: 'Buffertmål (kr)', t: 'number' }, { k: 'saved', l: 'Buffert sparad hittills (kr)', t: 'number', half: 1 }, { k: 'invested', l: 'Investerat hittills (kr)', t: 'number', half: 1 }] },
     pay: { single: 'pay', label: 'Lönuppgifter', fields: [
       { k: 'jRate', l: 'Jysk timlön (kr)', t: 'number', half: 1 }, { k: 'jOb', l: 'OB lör/sön/röd dag (%)', t: 'number', half: 1 },
-      { k: 'mRate', l: 'Medley timlön (kr)', t: 'number', half: 1 }, { k: 'tax', l: 'Skatt (%)', t: 'number', half: 1 },
-      { k: 'vac', l: 'Semesterersättning (%)', t: 'number', half: 1 },
+      { k: 'tax', l: 'Skatt Jysk (%)', t: 'number', half: 1 }, { k: 'vac', l: 'Semesterersättning Jysk (%)', t: 'number', half: 1 },
+      { k: 'mRate', l: 'Medley timlön (kr)', t: 'number', half: 1 }, { k: 'mTax', l: 'Skatt Medley (%)', t: 'number', half: 1 },
+      { k: 'mVac', l: 'Semesterersättning Medley (%)', t: 'number', half: 1 },
       { k: 'brkPaid', l: 'Rasten är betald tid', t: 'check' }] },
     payin: { coll: 'payins', label: 'Lön som har kommit', fields: [
       { k: 'employer', l: 'Från', t: 'select', o: [['jysk', 'Jysk'], ['medley', 'Medley'], ['annat', 'Annat']], half: 1 }, { k: 'amount', l: 'Belopp in på kontot (kr)', t: 'number', half: 1 },
