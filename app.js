@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261218a';
+  const APP_VERSION = '20261220a';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -666,7 +666,14 @@
       '<span class="pills">' + (di.txt && !t.done ? '<span class="pill ' + di.cls + '">' + esc(di.txt) + '</span>' : '') + prio + '</span></div>';
   }
   /* mål med auto: 'savings' följer buffert + investerat automatiskt (sparmålet för året) */
-  function goalCur(g) { if (g.auto === 'savings') { const V = C.moneyView(); return Math.round(V.saved + V.invested); } return g.current; }
+  function goalCur(g) {
+    if (g.auto === 'savings') { const V = C.moneyView(); return Math.round(V.saved + V.invested); }
+    /* TikTok-mål följer synken: följare från tiktok/latest, videor = publicerade under målåret */
+    const L = TT.latest && typeof TT.latest === 'object' ? TT.latest : null;
+    if (g.auto === 'tiktok_followers' && L && numOr(L.followers) != null) return +L.followers;
+    if (g.auto === 'tiktok_videos' && L && Array.isArray(L.videos)) { const y = String(g.due || '').slice(0, 4) || String(new Date().getFullYear()); return L.videos.filter((v) => v && String(v.date || '').slice(0, 4) === y).length; }
+    return g.current;
+  }
   function goalRow(g) {
     const cur = goalCur(g), isKr = g.auto === 'savings';
     const nums = isKr ? esc(kr(cur)) + ' / ' + esc(kr(+g.target || 0)) : esc(cur) + ' / ' + esc(g.target) + ' ' + esc(g.unit);
@@ -2469,7 +2476,7 @@
       if (sheetState && sheetState.type === 'cv' && ev.path === 'cv/' + sheetState.id) openCv(sheetState.id, sheetState.fromJob);
       return;
     }
-    if (ev.path.indexOf('tiktok/') === 0) { loadTikTok().then(() => { if ((ui.tab === 'musik' || ui.tab === 'hem') && $('#overlay').hidden) render(); }); }
+    if (ev.path.indexOf('tiktok/') === 0) { loadTikTok().then(() => { if ((ui.tab === 'musik' || ui.tab === 'hem' || ui.tab === 'mal') && $('#overlay').hidden) render(); }); }
   });
   // efter (åter)anslutning av realtidskanalen: läs om, eftersom ändringar kan ha missats
   Store.onStatus((st) => { if (st === 'SUBSCRIBED' && appVisible) resync(); });
