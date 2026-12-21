@@ -237,8 +237,10 @@
   };
   /* lön som betalas ut i månad ym = arbete i månaden innan (eller manuellt belopp) */
   C.payoutFor = function (ym) {
-    const man = C.payinsFor(ym), from = C.prevYm(ym), R = C.monthPay(from);
-    return { net: (man.length ? C.sum(man, 'amount') : R.net) + R.other, manual: man.length ? man[0] : null, manualList: man, R, from };
+    /* löner (Jysk/Medley) som har kommit ersätter den beräknade lönen; extra pengar (employer 'annat', t.ex. försäkring) läggs till ovanpå */
+    const all = C.payinsFor(ym), from = C.prevYm(ym), R = C.monthPay(from);
+    const man = all.filter((x) => x.employer !== 'annat'), extra = C.sum(all.filter((x) => x.employer === 'annat'), 'amount');
+    return { net: (man.length ? C.sum(man, 'amount') : R.net) + extra + R.other, manual: man.length ? man[0] : null, manualList: man, extra, R, from };
   };
   /* ---------- lönedag: riktiga utbetalningar (S.payins) fördelas när de har kommit ----------
      payin = {id, month: 'YYYY-MM' (utbetalningsmånad), amount (kr efter skatt), employer, date (när den kom), done, doneAt}

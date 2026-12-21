@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261220a';
+  const APP_VERSION = '20261221a';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -984,7 +984,7 @@
 
   /* 6a. lönedag: när lönen har kommit visas exakt vad som ska flyttas. Lönen kan komma olika dagar,
      så kortet utgår från registrerade utbetalningar, inte från ett fast datum. */
-  const EMPL = { jysk: 'Jysk', medley: 'Medley', annat: 'Annat' };
+  const EMPL = { jysk: 'Jysk', medley: 'Medley', annat: 'Extra' };
   function payCard() {
     const ym = C.payYm(); if (!ym) return '';
     const P = C.payPlan(ym), mn = monthName(ym);
@@ -1682,7 +1682,7 @@
       { k: 'mVac', l: 'Semesterersättning Medley (%)', t: 'number', half: 1 },
       { k: 'brkPaid', l: 'Rasten är betald tid', t: 'check' }] },
     payin: { coll: 'payins', label: 'Lön som har kommit', fields: [
-      { k: 'employer', l: 'Från', t: 'select', o: [['jysk', 'Jysk'], ['medley', 'Medley'], ['annat', 'Annat']], half: 1 }, { k: 'amount', l: 'Belopp in på kontot (kr)', t: 'number', half: 1 },
+      { k: 'employer', l: 'Från', t: 'select', o: [['jysk', 'Jysk'], ['medley', 'Medley'], ['annat', 'Extra pengar (t.ex. försäkring, gåva)']], half: 1 }, { k: 'amount', l: 'Belopp in på kontot (kr)', t: 'number', half: 1 },
       { k: 'date', l: 'Kom in', t: 'date', half: 1 }, { k: 'month', l: 'Lönemånad', t: 'month', half: 1 }],
       def: () => ({ employer: 'jysk', amount: '', date: todayStr(), month: C.payYm() || todayStr().slice(0, 7), done: false }) },
     split: { single: 'split', label: 'Fördelning', fields: [
