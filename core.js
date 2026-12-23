@@ -262,7 +262,8 @@
     if (!P.pending.length) return 'Ingen ny lön att fördela.';
     const err = C.applyCheckin({ ym, date, bufIn: Math.round(P.A.buf), inv: Math.round(P.A.inv), src: 'lonedag' });
     if (err) return err;
-    P.pending.forEach((x) => { x.done = true; x.doneAt = date || ymd(new Date()); x.plan = { buf: Math.round(P.A.buf), inv: Math.round(P.A.inv), life: Math.round(P.A.life), fixed: Math.round(P.fixed) }; });
+    /* planen delas på utbetalningarna efter storlek, så att summan över månaden blir rätt */
+    P.pending.forEach((x) => { const f = P.base > 0 ? (+x.amount || 0) / P.base : 0; x.done = true; x.doneAt = date || ymd(new Date()); x.plan = { buf: Math.round(P.A.buf * f), inv: Math.round(P.A.inv * f), life: Math.round(P.A.life * f), fixed: Math.round(P.fixed * f) }; });
     return '';
   };
   C.fixedActive = (endStr) => S.fixed.filter((f) => !f.from || f.from <= endStr);
@@ -280,7 +281,17 @@
     const q = ym.split('-'), y = +q[0], mo = +q[1] - 1;
     const endStr = ymd(new Date(y, mo + 1, 0));
     const PO = C.payoutFor(ym), Rcur = C.monthPay(ym), pd = C.payDate(y, mo), npd = C.payDate(y, mo + 1);
-    const fx = C.fixedActive(endStr), fixedSum = C.sum(fx, 'amount'), A = C.alloc(PO.net, fixedSum);
+    const fx = C.fixedActive(endStr), fixedSum = C.sum(fx, 'amount');
+    let A = C.alloc(PO.net, fixedSum);
+    /* när lönen redan har fördelats (Klart på lönedagskortet) visas det som faktiskt flyttades, inte en ny uträkning */
+    const done = C.payinsFor(ym).filter((x) => x.done && x.plan);
+    if (done.length) {
+      const P = C.payPlan(ym), dsum = (k) => done.reduce((t, x) => t + (+x.plan[k] || 0), 0);
+      const inv = done.reduce((t, x) => t + (x.plan.invActual != null ? +x.plan.invActual : +x.plan.inv || 0), 0);
+      const life = dsum('life') + done.reduce((t, x) => t + (x.plan.invActual != null ? (+x.plan.inv || 0) - (+x.plan.invActual) : 0), 0);
+      A = { left: Math.max(0, PO.net - fixedSum), phase: P.A.phase, actual: true, over: 0,
+        buf: dsum('buf') + (P.pending.length ? P.A.buf : 0), inv: inv + (P.pending.length ? P.A.inv : 0), life: life + (P.pending.length ? P.A.life : 0) };
+    }
     const B = S.buffer, remaining = Math.max(0, (+B.target || 0) - (+B.saved || 0));
     return { ym, y, mo, endStr, PO, R: PO.R, Rcur, pd, npd, fx, fixedSum, A, remaining };
   };
@@ -336,10 +347,13 @@
     const B = S.buffer || {}, saved = Math.max(0, +B.saved || 0), target = Math.max(0, +B.target || 0), invested = Math.max(0, +B.invested || 0);
     const H = S.holdings.filter((h) => h && typeof h === 'object');
     const valued = H.filter((h) => +h.value > 0);
-    const value = valued.length ? C.sum(valued, 'value') : null;
+    /* pengar som satts in efter senaste värderingen av innehaven räknas till sitt insatta belopp, så att ett nytt insättning inte ser ut som en förlust */
+    const lastVal = valued.reduce((m, h) => (String(h.valueAt || '') > m ? String(h.valueAt) : m), '');
+    const unplaced = valued.length ? C.sum(S.moneylog.filter((x) => x && x.kind === 'inv_in' && String(x.date || '') > lastVal), 'amount') : 0;
+    const value = valued.length ? C.sum(valued, 'value') + unplaced : null;
     const ret = value != null && invested > 0 ? value - invested : null;
     const log = S.moneylog.filter((x) => x && x.kind !== 'check').slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-    return { saved, target, pct: target > 0 ? Math.min(100, saved / target * 100) : 0, reached: target > 0 && saved >= target, invested, value, ret, retPct: ret != null ? ret / invested * 100 : null, holdings: H, log };
+    return { saved, target, pct: target > 0 ? Math.min(100, saved / target * 100) : 0, reached: target > 0 && saved >= target, invested, value, unplaced, ret, retPct: ret != null ? ret / invested * 100 : null, holdings: H, log };
   };
   /* månadsavstämning: in = till bufferten, out = taget ur bufferten (kräver anledning), inv = investerat. Returnerar fel som text, annars ''. */
   C.applyCheckin = function (o) {

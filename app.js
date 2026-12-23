@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261221a';
+  const APP_VERSION = '20261223a';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -1318,7 +1318,7 @@
     let ab = '<div class="grid2"><div class="num"><small>Fasta utgifter</small><b>' + kr(E.fixedSum) + '</b></div><div class="num"><small>Kvar efter fasta</small><b>' + kr(A.left) + '</b></div></div>';
     if (A.left > 0) ab += '<div class="alloc">' + [[A.buf, 'var(--c-buf)'], [A.life, 'var(--c-life)'], [A.inv, 'var(--c-inv)']].map((s) => '<i style="flex:' + Math.round(s[0]) + ' 1 0;background:' + s[1] + '"></i>').join('') + '</div>';
     ab += arow('Buffert', pc(A.buf), A.buf, 'var(--c-buf)') + arow('Vardag och fickpengar', pc(A.life), A.life, 'var(--c-life)') + arow('Investera', pc(A.inv), A.inv, 'var(--c-inv)');
-    ab += '<div class="small muted note">' + (A.phase === 1 ? 'Steg 1: bygg buffert till ' + kr(B.target) + '. Fördelning ' + esc(sp.b1) + ' / ' + esc(sp.l1) + ' / ' + esc(sp.i1) + '.' : 'Steg 2: bufferten är nådd. Fördelning ' + esc(sp.b2) + ' / ' + esc(sp.l2) + ' / ' + esc(sp.i2) + '.') + (A.over > 0 ? ' ' + kr(A.over) + ' som översteg buffertmålet går till investering.' : '') + '</div>';
+    ab += '<div class="small muted note">' + (A.actual ? 'Så här fördelades pengarna som har kommit in den här månaden. ' : '') + (A.phase === 1 ? 'Steg 1: bygg buffert till ' + kr(B.target) + '. Fördelning ' + esc(sp.b1) + ' / ' + esc(sp.l1) + ' / ' + esc(sp.i1) + '.' : 'Steg 2: bufferten är nådd. Fördelning ' + esc(sp.b2) + ' / ' + esc(sp.l2) + ' / ' + esc(sp.i2) + '.') + (A.over > 0 ? ' ' + kr(A.over) + ' som översteg buffertmålet går till investering.' : '') + '</div>';
     h += card('Så fördelas lönen', ab, link('data-edit="split:s"', 'Ändra'));
 
     const V = C.moneyView();
@@ -1330,6 +1330,7 @@
     h += card('Buffert', bb, link('data-edit="buffer:b"', 'Korrigera'));
     let ib = '<div class="grid2"><div class="num"><small>Insatt hittills</small><b>' + kr(V.invested) + '</b></div><div class="num"><small>Värde nu</small><b>' + (V.value != null ? kr(V.value) : '–') + '</b></div></div>';
     if (V.ret != null) ib += '<div class="chg ' + (V.ret >= 0 ? 'up' : 'down') + '">' + (V.ret >= 0 ? '▲ +' : '▼ −') + kr(Math.abs(V.ret)) + ' (' + pctFmt(Math.abs(V.retPct)) + ') sedan start</div>';
+    if (V.unplaced > 0) ib += '<div class="small muted">Varav ' + kr(V.unplaced) + ' insatt efter senaste värderingen. Uppdatera innehaven när du har köpt.</div>';
     ib += V.holdings.length ? '<div class="sec-title">Innehav</div>' + V.holdings.map((x) => '<button class="row" data-edit="holding:' + esc(x.id) + '"><span class="main"><b>' + esc(x.name) + exTag(x) + '</b><small>' + esc([C.HKINDS.filter((k) => k[0] === x.kind).map((k) => k[1])[0], x.acct, x.valueAt ? 'värde ' + C.dshort(x.valueAt) : ''].filter(Boolean).join(' · ')) + '</small></span><span class="amt">' + (+x.value > 0 ? kr(x.value) : '–') + '</span></button>').join('') : empty('Lägg in dina fonder och aktier så ser du värdet här och på startsidan.');
     ib += '<div class="small muted note">Planerat av lönen i ' + esc(monthName(ym)) + ': ' + kr(A.inv) + ' i indexfonder och aktier. Investeringar tas aldrig ut, de ska bara växa.</div>';
     h += card('Investeringar', ib, link('data-add="holding"', 'Lägg till'));
