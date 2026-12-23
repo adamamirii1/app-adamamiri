@@ -350,10 +350,11 @@
     /* pengar som satts in efter senaste värderingen av innehaven räknas till sitt insatta belopp, så att ett nytt insättning inte ser ut som en förlust */
     const lastVal = valued.reduce((m, h) => (String(h.valueAt || '') > m ? String(h.valueAt) : m), '');
     const unplaced = valued.length ? C.sum(S.moneylog.filter((x) => x && x.kind === 'inv_in' && String(x.date || '') > lastVal), 'amount') : 0;
-    const value = valued.length ? C.sum(valued, 'value') + unplaced : null;
-    const ret = value != null && invested > 0 ? value - invested : null;
+    const value = valued.length ? C.sum(valued, 'value') : null;
+    const funds = Math.max(0, invested - unplaced);
+    const ret = value != null && funds > 0 ? value - funds : null;
     const log = S.moneylog.filter((x) => x && x.kind !== 'check').slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-    return { saved, target, pct: target > 0 ? Math.min(100, saved / target * 100) : 0, reached: target > 0 && saved >= target, invested, value, unplaced, ret, retPct: ret != null ? ret / invested * 100 : null, holdings: H, log };
+    return { saved, target, pct: target > 0 ? Math.min(100, saved / target * 100) : 0, reached: target > 0 && saved >= target, invested, funds, value, unplaced, total: (value != null ? value : funds) + unplaced, ret, retPct: ret != null && funds > 0 ? ret / funds * 100 : null, holdings: H, log };
   };
   /* månadsavstämning: in = till bufferten, out = taget ur bufferten (kräver anledning), inv = investerat. Returnerar fel som text, annars ''. */
   C.applyCheckin = function (o) {

@@ -313,7 +313,7 @@
 
   /* ---------- ansökningspaket: PDF:er, svar och länkar för att söka från mobilen ---------- */
   /* samma som ?v= i index.html; höjs vid varje publicering */
-  const APP_VERSION = '20261223a';
+  const APP_VERSION = '20261223b';
   const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
   const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
   const PKG = { files: {}, busy: {} }; // färdiga File-objekt per jobb och typ (cv/letter)
@@ -1015,10 +1015,10 @@
     const buf = '<button class="mny-c" data-go="ke:ekonomi"><small><i class="lg" style="background:var(--c-buf)"></i>Buffert</small><b>' + cnt(V.saved, esc(kr(V.saved)), 'kr') + '</b>' +
       '<span class="sm">' + (V.target > 0 ? (V.reached ? 'Målet ' + esc(kr(V.target)) + ' är nått' : Math.round(V.pct) + ' % av ' + esc(kr(V.target))) : 'Inget mål satt') + '</span>' +
       '<span class="gbar"><i style="--p:' + Math.max(0, Math.min(1, bp)).toFixed(3) + '"></i></span></button>';
-    const shown = V.value != null ? V.value : V.invested;
+    const shown = V.value != null ? V.value : V.funds;
     const chg = V.ret != null ? '<span class="chg ' + (V.ret >= 0 ? 'up' : 'down') + '">' + (V.ret >= 0 ? '▲ +' : '▼ −') + esc(kr(Math.abs(V.ret))) + ' (' + esc(pctFmt(Math.abs(V.retPct))) + ')</span>' : '';
     const inv = '<button class="mny-c" data-go="ke:ekonomi"><small><i class="lg" style="background:var(--c-inv)"></i>Investerat</small><b>' + cnt(shown, esc(kr(shown)), 'kr') + '</b>' +
-      '<span class="sm">' + (V.value != null ? 'värde nu · ' + esc(kr(V.invested)) + ' insatt' : V.holdings.length ? 'insatt · lägg in värdet' : 'insatt hittills') + '</span>' + chg +
+      '<span class="sm">' + (V.value != null ? (V.unplaced > 0 ? 'i fonder · + ' + esc(kr(V.unplaced)) + ' ej placerat på ISK' : 'värde nu · ' + esc(kr(V.funds)) + ' insatt') : V.holdings.length ? 'insatt · lägg in värdet' : 'insatt hittills') + '</span>' + chg +
       '<span class="lock">' + svg('check') + 'Tas aldrig ut</span></button>';
     const strip = due ? '<button class="ci-strip" data-act="checkin" data-ym="' + esc(cym) + '"><span>Dags att stämma av ' + esc(monthName(cym)) + '</span>' + svg('chev', 'chev') + '</button>' : '';
     const sg = S.goals.filter((g) => g.auto === 'savings' && +g.target > 0)[0];
@@ -1328,9 +1328,9 @@
     bb += '<div class="btns"><button class="btn" data-act="checkin" data-ym="' + esc(cym) + '">' + (C.checkedIn(cym) ? 'Stäm av ' + esc(monthName(cym)) + ' igen' : 'Stäm av ' + esc(monthName(cym))) + '</button></div>';
     if (V.log.length) bb += '<div class="sec-title">Historik</div><div class="mlog">' + V.log.slice(0, 6).map((x) => '<div class="row static"><span class="main"><b>' + esc(C.MLOGL[x.kind] || x.kind) + '</b><small>' + esc(C.dshort(x.date)) + (x.note ? ' · ' + esc(x.note) : '') + '</small></span><span class="amt ' + (x.kind === 'buf_out' ? 'neg' : 'pos') + '">' + (x.kind === 'buf_out' ? '−' : '+') + kr(x.amount) + '</span></div>').join('') + '</div>';
     h += card('Buffert', bb, link('data-edit="buffer:b"', 'Korrigera'));
-    let ib = '<div class="grid2"><div class="num"><small>Insatt hittills</small><b>' + kr(V.invested) + '</b></div><div class="num"><small>Värde nu</small><b>' + (V.value != null ? kr(V.value) : '–') + '</b></div></div>';
+    let ib = '<div class="grid2"><div class="num"><small>Investerat i fonder</small><b>' + kr(V.funds) + '</b></div><div class="num"><small>Fondernas värde nu</small><b>' + (V.value != null ? kr(V.value) : '–') + '</b></div></div>';
     if (V.ret != null) ib += '<div class="chg ' + (V.ret >= 0 ? 'up' : 'down') + '">' + (V.ret >= 0 ? '▲ +' : '▼ −') + kr(Math.abs(V.ret)) + ' (' + pctFmt(Math.abs(V.retPct)) + ') sedan start</div>';
-    if (V.unplaced > 0) ib += '<div class="small muted">Varav ' + kr(V.unplaced) + ' insatt efter senaste värderingen. Uppdatera innehaven när du har köpt.</div>';
+    if (V.unplaced > 0) ib += '<div class="grid2"><div class="num"><small>Ej placerat på ISK</small><b>' + kr(V.unplaced) + '</b></div><div class="num"><small>Totalt på Avanza</small><b>' + kr(V.total) + '</b></div></div><div class="small muted">' + kr(V.unplaced) + ' ligger som pengar på ISK-kontot. Lägg in fonderna under Innehav när du har köpt.</div>';
     ib += V.holdings.length ? '<div class="sec-title">Innehav</div>' + V.holdings.map((x) => '<button class="row" data-edit="holding:' + esc(x.id) + '"><span class="main"><b>' + esc(x.name) + exTag(x) + '</b><small>' + esc([C.HKINDS.filter((k) => k[0] === x.kind).map((k) => k[1])[0], x.acct, x.valueAt ? 'värde ' + C.dshort(x.valueAt) : ''].filter(Boolean).join(' · ')) + '</small></span><span class="amt">' + (+x.value > 0 ? kr(x.value) : '–') + '</span></button>').join('') : empty('Lägg in dina fonder och aktier så ser du värdet här och på startsidan.');
     ib += '<div class="small muted note">Planerat av lönen i ' + esc(monthName(ym)) + ': ' + kr(A.inv) + ' i indexfonder och aktier. Investeringar tas aldrig ut, de ska bara växa.</div>';
     h += card('Investeringar', ib, link('data-add="holding"', 'Lägg till'));
